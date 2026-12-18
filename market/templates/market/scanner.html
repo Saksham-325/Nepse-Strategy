@@ -123,6 +123,56 @@
         </tbody>
     </table>
 
+    <h2>💤 Sleeping Stocks — Long Consolidation</h2>
+<p class="muted">
+    Long base, tight range, volume dry-up, ATR/Bollinger squeeze.
+    Breakout and Waking Up stages need volume confirmation.
+</p>
+
+<table>
+    <thead>
+        <tr>
+            <th>Sleep Score</th>
+            <th>Symbol</th>
+            <th>Stage</th>
+            <th>Close</th>
+            <th>Base</th>
+            <th class="hide-mobile">Range</th>
+            <th class="hide-mobile">Position</th>
+            <th>Reasons</th>
+        </tr>
+    </thead>
+    <tbody>
+        {% for item in sleeping_stocks %}
+        <tr>
+            <td><span class="score">{{ item.sleeping.score }}</span></td>
+            <td>
+                <a href="{% url 'stock_detail' item.company.symbol %}">
+                    {{ item.company.symbol }}
+                </a>
+                <div class="muted">{{ item.company.name }}</div>
+            </td>
+            <td><strong>{{ item.sleeping.stage }}</strong></td>
+            <td>Rs. {{ item.close|floatformat:2 }}</td>
+            <td>{{ item.sleeping.base_days }} days</td>
+            <td class="hide-mobile">
+                {{ item.sleeping.range_percent|floatformat:1 }}%
+            </td>
+            <td class="hide-mobile">
+                {{ item.sleeping.position_percent|floatformat:0 }}%
+            </td>
+            <td class="reasons">
+                {{ item.sleeping.reasons|join:" · " }}
+            </td>
+        </tr>
+        {% empty %}
+        <tr>
+            <td colspan="8">No sleeping stock found today.</td>
+        </tr>
+        {% endfor %}
+    </tbody>
+</table>
+
     <h2>Top Green SuperTrend Stocks</h2>
 
     <table>

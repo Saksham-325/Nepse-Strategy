@@ -1,9 +1,10 @@
 from django.db.models import Count, Max, OuterRef, Subquery
 from django.http import JsonResponse
 from django.shortcuts import get_object_or_404, render
-from .scanner import scan_stocks
+
 from .indicators import ema, rsi, supertrend
 from .models import Company, DailyPrice
+from .scanner import scan_stocks
 
 
 def home(request):
@@ -27,9 +28,9 @@ def home(request):
     )
 
     if query:
-        companies = companies.filter(symbol__icontains=query) | companies.filter(
-            name__icontains=query
-        )
+        companies = companies.filter(
+            symbol__icontains=query
+        ) | companies.filter(name__icontains=query)
 
     return render(
         request,
@@ -68,9 +69,8 @@ def resample_candles(daily_candles, timeframe):
         date = candle["date_object"]
 
         if timeframe == "weekly":
-            # Monday of that week
             key = date.fromordinal(date.toordinal() - date.weekday())
-        else:  # monthly
+        else:
             key = date.replace(day=1)
 
         if key not in grouped:
@@ -122,7 +122,6 @@ def candles_api(request, symbol):
 
     all_candles = resample_candles(daily_candles, timeframe)
 
-    # Remove helper field before sending to browser
     for candle in all_candles:
         candle.pop("date_object", None)
 
@@ -175,6 +174,8 @@ def candles_api(request, symbol):
             },
         }
     )
+
+
 def scanner(request):
     results = scan_stocks()
 
@@ -186,6 +187,18 @@ def scanner(request):
         and item["flip_age"] <= 2
     ]
 
+    sleeping_stocks = sorted(
+        [
+            item
+            for item in results
+            if item["sleeping"]
+            and item["sleeping"]["stage"]
+            in ("Sleeping", "Waking Up", "Breakout")
+        ],
+        key=lambda item: item["sleeping"]["score"],
+        reverse=True,
+    )[:30]
+
     top_green = [
         item for item in results if item["supertrend_trend"] == 1
     ][:30]
@@ -195,6 +208,7 @@ def scanner(request):
         "market/scanner.html",
         {
             "fresh_flips": fresh_flips,
+            "sleeping_stocks": sleeping_stocks,
             "top_green": top_green,
             "total_scanned": len(results),
         },

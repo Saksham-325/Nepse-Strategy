@@ -5,17 +5,12 @@ from .broker import load_broker_analysis
 from .indicators import ema, higher_timeframe_trends, rsi, supertrend
 from .models import Company, DailyPrice
 from .patterns import detect_candlesticks, price_action
+from .sleeping import sleeping_stock
 
 
 def is_ordinary_share(company):
     name = company.name.lower()
-    blocked_words = [
-        "debenture",
-        "promoter",
-        "mutual fund",
-        "bond",
-        "%",
-    ]
+    blocked_words = ["debenture", "promoter", "mutual fund", "fund", "bond", "%"]
     return not any(word in name for word in blocked_words)
 
 
@@ -24,21 +19,14 @@ def load_candles_by_company(limit_per_company=500):
         company.id: company
         for company in Company.objects.filter(is_active=True)
     }
-
     grouped = defaultdict(list)
 
     rows = (
         DailyPrice.objects.filter(company_id__in=companies.keys())
         .order_by("company_id", "date")
         .values(
-            "company_id",
-            "date",
-            "open",
-            "high",
-            "low",
-            "close",
-            "volume",
-            "turnover",
+            "company_id", "date", "open", "high", "low",
+            "close", "volume", "turnover",
         )
     )
 
@@ -55,11 +43,10 @@ def load_candles_by_company(limit_per_company=500):
             }
         )
 
-    result = {}
-    for company_id, candles in grouped.items():
-        result[companies[company_id]] = candles[-limit_per_company:]
-
-    return result
+    return {
+        companies[company_id]: candles[-limit_per_company:]
+        for company_id, candles in grouped.items()
+    }
 
 
 def analyse_company(company, candles, broker_data=None):
@@ -99,21 +86,19 @@ def analyse_company(company, candles, broker_data=None):
     volume_ratio = (
         latest["volume"] / average_volume_20 if average_volume_20 else 0
     )
-
     recent_turnovers = [candle["turnover"] for candle in candles[-20:]]
     average_turnover_20 = sum(recent_turnovers) / len(recent_turnovers)
 
     action = price_action(candles)
     candlesticks = detect_candlesticks(candles)
+    sleeping = sleeping_stock(candles)
 
     score = 0
     reasons = []
 
-    # Trend: SuperTrend multi-timeframe + EMA
     if latest_supertrend["trend"] == 1:
         score += 10
         reasons.append("Daily SuperTrend green")
-
         if flip_age is not None and flip_age <= 2:
             score += 10
             reasons.append(f"Fresh flip {flip_age} day(s) ago")
@@ -147,7 +132,6 @@ def analyse_company(company, candles, broker_data=None):
         score += 5
         reasons.append("Close above EMA 200")
 
-    # Momentum
     latest_rsi = rsi_values[-1]
     if latest_rsi is not None:
         if 50 <= latest_rsi <= 70:
@@ -161,7 +145,6 @@ def analyse_company(company, candles, broker_data=None):
         else:
             reasons.append(f"RSI weak at {latest_rsi:.1f}")
 
-    # Volume
     if volume_ratio >= 1.5:
         score += 10
         reasons.append(f"Volume {volume_ratio:.1f}x average")
@@ -171,15 +154,12 @@ def analyse_company(company, candles, broker_data=None):
     else:
         reasons.append(f"Volume low at {volume_ratio:.1f}x average")
 
-    # Candlestick patterns
     bullish_strength = sum(
-        item["strength"]
-        for item in candlesticks
+        item["strength"] for item in candlesticks
         if item["bias"] == "bullish"
     )
     bearish_strength = sum(
-        item["strength"]
-        for item in candlesticks
+        item["strength"] for item in candlesticks
         if item["bias"] == "bearish"
     )
 
@@ -191,7 +171,6 @@ def analyse_company(company, candles, broker_data=None):
     for item in candlesticks:
         reasons.append(f"Candlestick: {item['name']} ({item['bias']})")
 
-    # Price action
     if action["breakout_60"]:
         score += 8
         reasons.append("60-day breakout")
@@ -221,24 +200,22 @@ def analyse_company(company, candles, broker_data=None):
     elif action["resistance_distance_percent"] < 3:
         score -= 5
         reasons.append(
-            f"Too close to resistance "
+            "Too close to resistance "
             f"({action['resistance_distance_percent']:.1f}% room)"
         )
 
     if action["support_distance_percent"] <= 8:
         score += 3
         reasons.append(
-            f"Support nearby "
-            f"({action['support_distance_percent']:.1f}% below)"
+            f"Support nearby ({action['support_distance_percent']:.1f}% below)"
         )
     elif action["support_distance_percent"] > 15:
         score -= 5
         reasons.append(
-            f"Price extended from support "
+            "Price extended from support "
             f"({action['support_distance_percent']:.1f}% above)"
         )
 
-    # Broker accumulation / distribution
     if broker_data:
         if broker_data["top_buyer_share"] >= 20:
             score += 5
@@ -275,6 +252,26 @@ def analyse_company(company, candles, broker_data=None):
     else:
         reasons.append("Broker data not available")
 
+    if sleeping:
+        if sleeping["stage"] == "Breakout":
+            score += 8
+            reasons.append(
+                f"Sleeping detector: Breakout, score {sleeping['score']}"
+            )
+        elif sleeping["stage"] == "Waking Up":
+            score += 5
+            reasons.append(
+                f"Sleeping detector: Waking Up, score {sleeping['score']}"
+            )
+        elif sleeping["stage"] == "Sleeping" and sleeping["score"] >= 70:
+            score += 3
+            reasons.append(
+                f"Sleeping detector: Sleeping, score {sleeping['score']}"
+            )
+
+        for reason in sleeping["reasons"][:3]:
+            reasons.append(f"Base: {reason}")
+
     score = max(0, min(100, score))
 
     strong_confluence = (
@@ -308,6 +305,7 @@ def analyse_company(company, candles, broker_data=None):
         "price_action": action,
         "candlesticks": candlesticks,
         "broker": broker_data,
+        "sleeping": sleeping,
         "score": score,
         "reasons": reasons,
         "strong_confluence": strong_confluence,
@@ -328,10 +326,8 @@ def scan_stocks():
         )
         if result is None:
             continue
-
         if result["average_turnover_20"] < 100000:
             continue
-
         if result["volume"] <= 0:
             continue
 
@@ -340,8 +336,7 @@ def scan_stocks():
     if results:
         market_latest_date = max(item["date"] for item in results)
         results = [
-            item
-            for item in results
+            item for item in results
             if item["date"] >= market_latest_date - timedelta(days=4)
         ]
 
