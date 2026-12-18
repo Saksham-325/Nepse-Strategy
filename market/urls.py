@@ -10,4 +10,5 @@ urlpatterns = [
         views.candles_api,
         name="candles_api",
     ),
+    path("scanner/", views.scanner, name="scanner"),
 ]

@@ -1,7 +1,7 @@
 from django.db.models import Count, Max, OuterRef, Subquery
 from django.http import JsonResponse
 from django.shortcuts import get_object_or_404, render
-
+from .scanner import scan_stocks
 from .indicators import ema, rsi, supertrend
 from .models import Company, DailyPrice
 
@@ -174,4 +174,28 @@ def candles_api(request, symbol):
                 "supertrend": supertrend_points,
             },
         }
+    )
+def scanner(request):
+    results = scan_stocks()
+
+    fresh_flips = [
+        item
+        for item in results
+        if item["supertrend_trend"] == 1
+        and item["flip_age"] is not None
+        and item["flip_age"] <= 2
+    ]
+
+    top_green = [
+        item for item in results if item["supertrend_trend"] == 1
+    ][:30]
+
+    return render(
+        request,
+        "market/scanner.html",
+        {
+            "fresh_flips": fresh_flips,
+            "top_green": top_green,
+            "total_scanned": len(results),
+        },
     )

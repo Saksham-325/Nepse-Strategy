@@ -1,0 +1,164 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Scanner - Nepse Strategy Lab</title>
+    <style>
+        body {
+            margin: 0;
+            font-family: Arial, sans-serif;
+            background: #0f172a;
+            color: #e5e7eb;
+        }
+        .container {
+            max-width: 1200px;
+            margin: 0 auto;
+            padding: 24px 16px 48px;
+        }
+        a { color: #4ade80; text-decoration: none; font-weight: bold; }
+        h1 { margin-bottom: 6px; }
+        h2 { margin-top: 36px; }
+        .muted { color: #94a3b8; }
+        table {
+            width: 100%;
+            border-collapse: collapse;
+            background: #111827;
+            border-radius: 14px;
+            overflow: hidden;
+            margin-top: 14px;
+        }
+        th, td {
+            padding: 11px 12px;
+            text-align: left;
+            border-bottom: 1px solid #1f2937;
+            vertical-align: top;
+        }
+        th { color: #93c5fd; background: #172554; }
+        .score {
+            display: inline-block;
+            min-width: 42px;
+            text-align: center;
+            padding: 4px 8px;
+            border-radius: 999px;
+            background: #14532d;
+            color: #bbf7d0;
+            font-weight: bold;
+        }
+        .reasons {
+            color: #cbd5e1;
+            font-size: 14px;
+            line-height: 1.45;
+        }
+        @media (max-width: 850px) {
+            .hide-mobile { display: none; }
+        }
+    </style>
+</head>
+<body>
+<div class="container">
+    <a href="{% url 'home' %}">← Back to all stocks</a>
+
+    <h1>SuperTrend Scanner</h1>
+    <p class="muted">
+        Scanned {{ total_scanned }} liquid stocks ·
+        SuperTrend 10,2 + EMA + RSI + Volume score out of 100
+    </p>
+
+    <h2>Fresh Green Flips — Last 2 Trading Days</h2>
+    <p class="muted">
+        These match your main rule: SuperTrend just turned green,
+        stock has not already run too much.
+    </p>
+
+    <table>
+        <thead>
+            <tr>
+                <th>Score</th>
+                <th>Symbol</th>
+                <th>Close</th>
+                <th>Flip</th>
+                <th class="hide-mobile">RSI</th>
+                <th class="hide-mobile">Volume</th>
+                <th class="hide-mobile">Support / Resistance</th>
+                <th>Reasons</th>
+            </tr>
+        </thead>
+        <tbody>
+            {% for item in fresh_flips %}
+            <tr>
+                <td><span class="score">{{ item.score }}</span></td>
+                <td>
+                    <a href="{% url 'stock_detail' item.company.symbol %}">
+                        {{ item.company.symbol }}
+                    </a>
+                    <div class="muted">{{ item.company.name }}</div>
+                </td>
+                <td>Rs. {{ item.close|floatformat:2 }}</td>
+                <td>{{ item.flip_age }} day(s) ago<br>
+                    <span class="muted">{{ item.flip_date }}</span>
+                </td>
+                <td class="hide-mobile">{{ item.rsi|floatformat:1 }}</td>
+                <td class="hide-mobile">{{ item.volume_ratio|floatformat:1 }}x</td>
+                <td class="hide-mobile">
+                    {{ item.support|floatformat:2 }} /
+                    {{ item.resistance|floatformat:2 }}
+                </td>
+                <td class="reasons">{{ item.reasons|join:" · " }}</td>
+            </tr>
+            {% empty %}
+            <tr>
+                <td colspan="8">
+                    No fresh green flip in last 2 trading days.
+                </td>
+            </tr>
+            {% endfor %}
+        </tbody>
+    </table>
+
+    <h2>Top Green SuperTrend Stocks</h2>
+
+    <table>
+        <thead>
+            <tr>
+                <th>Score</th>
+                <th>Symbol</th>
+                <th>Close</th>
+                <th>Flip Age</th>
+                <th class="hide-mobile">RSI</th>
+                <th class="hide-mobile">Volume</th>
+                <th>Reasons</th>
+            </tr>
+        </thead>
+        <tbody>
+            {% for item in top_green %}
+            <tr>
+                <td><span class="score">{{ item.score }}</span></td>
+                <td>
+                    <a href="{% url 'stock_detail' item.company.symbol %}">
+                        {{ item.company.symbol }}
+                    </a>
+                    <div class="muted">{{ item.company.name }}</div>
+                </td>
+                <td>Rs. {{ item.close|floatformat:2 }}</td>
+                <td>{{ item.flip_age }} day(s)</td>
+                <td class="hide-mobile">{{ item.rsi|floatformat:1 }}</td>
+                <td class="hide-mobile">{{ item.volume_ratio|floatformat:1 }}x</td>
+                <td class="reasons">{{ item.reasons|join:" · " }}</td>
+            </tr>
+            {% empty %}
+            <tr>
+                <td colspan="7">No green SuperTrend stock found.</td>
+            </tr>
+            {% endfor %}
+        </tbody>
+    </table>
+
+    <p class="muted">
+        Scanner score is only a first filter. Final decision needs
+        pattern, support/resistance, broker, sector, market condition
+        and risk check.
+    </p>
+</div>
+</body>
+</html>
