@@ -2,6 +2,7 @@ from django.db.models import Count, Max, OuterRef, Subquery
 from django.http import JsonResponse
 from django.shortcuts import get_object_or_404, render
 
+from .indicators import ema, rsi, supertrend
 from .models import Company, DailyPrice
 
 
@@ -56,8 +57,47 @@ def stock_detail(request, symbol):
     )
 
 
+def resample_candles(daily_candles, timeframe):
+    """Convert daily candles into weekly or monthly candles."""
+    if timeframe == "daily":
+        return daily_candles
+
+    grouped = {}
+
+    for candle in daily_candles:
+        date = candle["date_object"]
+
+        if timeframe == "weekly":
+            # Monday of that week
+            key = date.fromordinal(date.toordinal() - date.weekday())
+        else:  # monthly
+            key = date.replace(day=1)
+
+        if key not in grouped:
+            grouped[key] = {
+                "time": key.isoformat(),
+                "open": candle["open"],
+                "high": candle["high"],
+                "low": candle["low"],
+                "close": candle["close"],
+                "volume": candle["volume"],
+            }
+        else:
+            group = grouped[key]
+            group["high"] = max(group["high"], candle["high"])
+            group["low"] = min(group["low"], candle["low"])
+            group["close"] = candle["close"]
+            group["volume"] += candle["volume"]
+
+    return [grouped[key] for key in sorted(grouped.keys())]
+
+
 def candles_api(request, symbol):
     company = get_object_or_404(Company, symbol=symbol.upper())
+
+    timeframe = request.GET.get("timeframe", "daily").lower()
+    if timeframe not in ("daily", "weekly", "monthly"):
+        timeframe = "daily"
 
     try:
         limit = int(request.GET.get("limit", 1000))
@@ -65,12 +105,12 @@ def candles_api(request, symbol):
         limit = 1000
     limit = max(10, min(limit, 5000))
 
-    prices = list(company.prices.order_by("-date")[:limit])
-    prices.reverse()
+    prices = company.prices.order_by("date")
 
-    candles = [
+    daily_candles = [
         {
             "time": price.date.isoformat(),
+            "date_object": price.date,
             "open": float(price.open),
             "high": float(price.high),
             "low": float(price.low),
@@ -80,10 +120,58 @@ def candles_api(request, symbol):
         for price in prices
     ]
 
+    all_candles = resample_candles(daily_candles, timeframe)
+
+    # Remove helper field before sending to browser
+    for candle in all_candles:
+        candle.pop("date_object", None)
+
+    closes = [candle["close"] for candle in all_candles]
+    ema20_values = ema(closes, 20)
+    ema50_values = ema(closes, 50)
+    ema200_values = ema(closes, 200)
+    rsi_values = rsi(closes, 14)
+    supertrend_values = supertrend(all_candles, period=10, factor=2.0)
+
+    candles = all_candles[-limit:]
+    start_index = len(all_candles) - len(candles)
+
+    def line_points(values):
+        points = []
+        for index in range(start_index, len(all_candles)):
+            if values[index] is not None:
+                points.append(
+                    {
+                        "time": all_candles[index]["time"],
+                        "value": round(values[index], 2),
+                    }
+                )
+        return points
+
+    supertrend_points = []
+    for index in range(start_index, len(all_candles)):
+        item = supertrend_values[index]
+        if item is not None:
+            supertrend_points.append(
+                {
+                    "time": all_candles[index]["time"],
+                    "value": round(item["value"], 2),
+                    "trend": item["trend"],
+                }
+            )
+
     return JsonResponse(
         {
             "symbol": company.symbol,
             "name": company.name,
+            "timeframe": timeframe,
             "candles": candles,
+            "indicators": {
+                "ema20": line_points(ema20_values),
+                "ema50": line_points(ema50_values),
+                "ema200": line_points(ema200_values),
+                "rsi14": line_points(rsi_values),
+                "supertrend": supertrend_points,
+            },
         }
     )
