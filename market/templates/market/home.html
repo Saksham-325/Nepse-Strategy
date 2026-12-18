@@ -1,0 +1,116 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Nepse Strategy Lab</title>
+    <style>
+        body {
+            margin: 0;
+            font-family: Arial, sans-serif;
+            background: #0f172a;
+            color: #e5e7eb;
+        }
+        .container {
+            max-width: 1100px;
+            margin: 0 auto;
+            padding: 24px 16px 48px;
+        }
+        h1 { margin-bottom: 6px; }
+        .subtitle { color: #94a3b8; margin-top: 0; }
+        form {
+            display: flex;
+            gap: 10px;
+            margin: 24px 0;
+        }
+        input {
+            flex: 1;
+            padding: 12px 14px;
+            border-radius: 10px;
+            border: 1px solid #334155;
+            background: #111827;
+            color: #f9fafb;
+            font-size: 16px;
+        }
+        button {
+            padding: 12px 20px;
+            border: 0;
+            border-radius: 10px;
+            background: #16a34a;
+            color: white;
+            font-weight: bold;
+            cursor: pointer;
+        }
+        table {
+            width: 100%;
+            border-collapse: collapse;
+            background: #111827;
+            border-radius: 14px;
+            overflow: hidden;
+        }
+        th, td {
+            padding: 12px 14px;
+            text-align: left;
+            border-bottom: 1px solid #1f2937;
+        }
+        th { color: #93c5fd; background: #172554; }
+        a { color: #4ade80; text-decoration: none; font-weight: bold; }
+        a:hover { text-decoration: underline; }
+        .muted { color: #94a3b8; }
+        @media (max-width: 700px) {
+            .hide-mobile { display: none; }
+            form { flex-direction: column; }
+        }
+    </style>
+</head>
+<body>
+<div class="container">
+    <h1>Nepse Strategy Lab</h1>
+    <p class="subtitle">
+        Personal after-close NEPSE strategy website ·
+        {{ total_companies }} stocks with history
+    </p>
+
+    <form method="get">
+        <input
+            type="text"
+            name="q"
+            value="{{ query }}"
+            placeholder="Search symbol or company, example: NABIL"
+        >
+        <button type="submit">Search</button>
+    </form>
+
+    <table>
+        <thead>
+            <tr>
+                <th>Symbol</th>
+                <th>Company</th>
+                <th>Latest Close</th>
+                <th class="hide-mobile">Latest Date</th>
+                <th class="hide-mobile">Candles</th>
+            </tr>
+        </thead>
+        <tbody>
+            {% for company in companies %}
+            <tr>
+                <td>
+                    <a href="{% url 'stock_detail' company.symbol %}">
+                        {{ company.symbol }}
+                    </a>
+                </td>
+                <td>{{ company.name }}</td>
+                <td>Rs. {{ company.latest_close|floatformat:2 }}</td>
+                <td class="muted hide-mobile">{{ company.latest_date }}</td>
+                <td class="muted hide-mobile">{{ company.candle_count }}</td>
+            </tr>
+            {% empty %}
+            <tr>
+                <td colspan="5">No stock found.</td>
+            </tr>
+            {% endfor %}
+        </tbody>
+    </table>
+</div>
+</body>
+</html>
