@@ -1,8 +1,11 @@
 from collections import defaultdict
 from datetime import timedelta
 
-from .indicators import ema, rsi, supertrend
+from .broker import load_broker_analysis
+from .indicators import ema, higher_timeframe_trends, rsi, supertrend
 from .models import Company, DailyPrice
+from .patterns import detect_candlesticks, price_action
+
 
 def is_ordinary_share(company):
     name = company.name.lower()
@@ -14,6 +17,7 @@ def is_ordinary_share(company):
         "%",
     ]
     return not any(word in name for word in blocked_words)
+
 
 def load_candles_by_company(limit_per_company=500):
     companies = {
@@ -58,7 +62,7 @@ def load_candles_by_company(limit_per_company=500):
     return result
 
 
-def analyse_company(company, candles):
+def analyse_company(company, candles, broker_data=None):
     if len(candles) < 220:
         return None
 
@@ -70,14 +74,17 @@ def analyse_company(company, candles):
     ema200 = ema(closes, 200)
     rsi_values = rsi(closes, 14)
     supertrend_values = supertrend(candles, period=10, factor=2.0)
+    weekly_trends = higher_timeframe_trends(candles, "weekly")
+    monthly_trends = higher_timeframe_trends(candles, "monthly")
 
     latest = candles[-1]
     latest_supertrend = supertrend_values[-1]
+    weekly_trend = weekly_trends[-1]
+    monthly_trend = monthly_trends[-1]
 
     if latest_supertrend is None:
         return None
 
-    # How many trading days ago did SuperTrend last flip?
     flip_age = None
     flip_date = None
     for index in range(len(supertrend_values) - 1, 0, -1):
@@ -96,53 +103,65 @@ def analyse_company(company, candles):
     recent_turnovers = [candle["turnover"] for candle in candles[-20:]]
     average_turnover_20 = sum(recent_turnovers) / len(recent_turnovers)
 
-    support = min(candle["low"] for candle in candles[-21:-1])
-    resistance = max(candle["high"] for candle in candles[-60:])
+    action = price_action(candles)
+    candlesticks = detect_candlesticks(candles)
 
     score = 0
     reasons = []
 
+    # Trend: SuperTrend multi-timeframe + EMA
     if latest_supertrend["trend"] == 1:
-        score += 25
-        reasons.append("SuperTrend green")
+        score += 10
+        reasons.append("Daily SuperTrend green")
 
         if flip_age is not None and flip_age <= 2:
-            score += 25
-            reasons.append(f"Fresh green flip {flip_age} day(s) ago")
+            score += 10
+            reasons.append(f"Fresh flip {flip_age} day(s) ago")
         elif flip_age is not None and flip_age <= 5:
-            score += 15
-            reasons.append(f"Green flip {flip_age} days ago")
-        elif flip_age is not None and flip_age <= 10:
-            score += 8
-            reasons.append(f"Green flip {flip_age} days ago")
+            score += 5
+            reasons.append(f"Flip {flip_age} days ago")
     else:
-        reasons.append("SuperTrend red")
+        reasons.append("Daily SuperTrend red")
+
+    if weekly_trend == 1:
+        score += 10
+        reasons.append("Weekly SuperTrend green")
+    else:
+        reasons.append("Weekly SuperTrend red")
+
+    if monthly_trend == 1:
+        score += 10
+        reasons.append("Monthly SuperTrend green")
+    else:
+        reasons.append("Monthly SuperTrend red")
 
     if ema20[-1] and latest["close"] > ema20[-1]:
-        score += 10
+        score += 5
         reasons.append("Close above EMA 20")
 
     if ema20[-1] and ema50[-1] and ema20[-1] > ema50[-1]:
-        score += 10
+        score += 5
         reasons.append("EMA 20 above EMA 50")
 
     if ema200[-1] and latest["close"] > ema200[-1]:
-        score += 10
+        score += 5
         reasons.append("Close above EMA 200")
 
+    # Momentum
     latest_rsi = rsi_values[-1]
     if latest_rsi is not None:
         if 50 <= latest_rsi <= 70:
-            score += 10
+            score += 5
             reasons.append(f"RSI healthy at {latest_rsi:.1f}")
         elif 45 <= latest_rsi < 50 or 70 < latest_rsi <= 75:
-            score += 5
+            score += 2
             reasons.append(f"RSI okay at {latest_rsi:.1f}")
         elif latest_rsi > 75:
             reasons.append(f"RSI overbought at {latest_rsi:.1f}")
         else:
             reasons.append(f"RSI weak at {latest_rsi:.1f}")
 
+    # Volume
     if volume_ratio >= 1.5:
         score += 10
         reasons.append(f"Volume {volume_ratio:.1f}x average")
@@ -151,6 +170,124 @@ def analyse_company(company, candles):
         reasons.append(f"Volume {volume_ratio:.1f}x average")
     else:
         reasons.append(f"Volume low at {volume_ratio:.1f}x average")
+
+    # Candlestick patterns
+    bullish_strength = sum(
+        item["strength"]
+        for item in candlesticks
+        if item["bias"] == "bullish"
+    )
+    bearish_strength = sum(
+        item["strength"]
+        for item in candlesticks
+        if item["bias"] == "bearish"
+    )
+
+    if bullish_strength:
+        score += min(10, bullish_strength * 3)
+    if bearish_strength:
+        score -= min(10, bearish_strength * 3)
+
+    for item in candlesticks:
+        reasons.append(f"Candlestick: {item['name']} ({item['bias']})")
+
+    # Price action
+    if action["breakout_60"]:
+        score += 8
+        reasons.append("60-day breakout")
+    elif action["breakout_20"]:
+        score += 5
+        reasons.append("20-day breakout")
+
+    if "uptrend" in action["structure"]:
+        score += 5
+        reasons.append(f"Price action: {action['structure']}")
+    elif "downtrend" in action["structure"]:
+        score -= 5
+        reasons.append(f"Price action: {action['structure']}")
+    else:
+        reasons.append("Price action: sideways structure")
+
+    if action["resistance_distance_percent"] >= 10:
+        score += 4
+        reasons.append(
+            f"Resistance room {action['resistance_distance_percent']:.1f}%"
+        )
+    elif action["resistance_distance_percent"] >= 5:
+        score += 2
+        reasons.append(
+            f"Resistance room {action['resistance_distance_percent']:.1f}%"
+        )
+    elif action["resistance_distance_percent"] < 3:
+        score -= 5
+        reasons.append(
+            f"Too close to resistance "
+            f"({action['resistance_distance_percent']:.1f}% room)"
+        )
+
+    if action["support_distance_percent"] <= 8:
+        score += 3
+        reasons.append(
+            f"Support nearby "
+            f"({action['support_distance_percent']:.1f}% below)"
+        )
+    elif action["support_distance_percent"] > 15:
+        score -= 5
+        reasons.append(
+            f"Price extended from support "
+            f"({action['support_distance_percent']:.1f}% above)"
+        )
+
+    # Broker accumulation / distribution
+    if broker_data:
+        if broker_data["top_buyer_share"] >= 20:
+            score += 5
+            reasons.append(
+                f"Broker {broker_data['top_buyer_code']} strong accumulation "
+                f"({broker_data['top_buyer_share']:.1f}% net buy share)"
+            )
+        elif broker_data["top_buyer_share"] >= 10:
+            score += 3
+            reasons.append(
+                f"Broker {broker_data['top_buyer_code']} accumulation "
+                f"({broker_data['top_buyer_share']:.1f}% net buy share)"
+            )
+
+        if broker_data["top3_buyer_share"] >= 35:
+            score += 3
+            reasons.append(
+                f"Top 3 brokers net bought "
+                f"{broker_data['top3_buyer_share']:.1f}%"
+            )
+
+        if broker_data["top_seller_share"] >= 20:
+            score -= 5
+            reasons.append(
+                f"Broker {broker_data['top_seller_code']} strong distribution "
+                f"({broker_data['top_seller_share']:.1f}% net sell share)"
+            )
+        elif broker_data["top_seller_share"] >= 12:
+            score -= 2
+            reasons.append(
+                f"Broker {broker_data['top_seller_code']} distribution "
+                f"({broker_data['top_seller_share']:.1f}% net sell share)"
+            )
+    else:
+        reasons.append("Broker data not available")
+
+    score = max(0, min(100, score))
+
+    strong_confluence = (
+        latest_supertrend["trend"] == 1
+        and flip_age is not None
+        and flip_age <= 2
+        and weekly_trend == 1
+        and monthly_trend == 1
+        and volume_ratio >= 1.5
+        and latest_rsi is not None
+        and 50 <= latest_rsi <= 70
+        and bearish_strength == 0
+    )
 
     return {
         "company": company,
@@ -162,33 +299,39 @@ def analyse_company(company, candles):
         "rsi": latest_rsi,
         "supertrend_trend": latest_supertrend["trend"],
         "supertrend_value": latest_supertrend["value"],
+        "weekly_trend": weekly_trend,
+        "monthly_trend": monthly_trend,
         "flip_age": flip_age,
         "flip_date": flip_date,
-        "support": support,
-        "resistance": resistance,
+        "support": action["support"],
+        "resistance": action["resistance"],
+        "price_action": action,
+        "candlesticks": candlesticks,
+        "broker": broker_data,
         "score": score,
         "reasons": reasons,
+        "strong_confluence": strong_confluence,
     }
 
 
 def scan_stocks():
-    candles_by_company = load_candles_by_company()
+    candles_by_company = load_candles_by_company(limit_per_company=900)
+    broker_analysis = load_broker_analysis()
     results = []
 
     for company, candles in candles_by_company.items():
         if not is_ordinary_share(company):
             continue
 
-        result = analyse_company(company, candles)
+        result = analyse_company(
+            company, candles, broker_analysis.get(company.id)
+        )
         if result is None:
             continue
 
-        # Liquidity safety for a small trader:
-        # skip very illiquid stocks.
         if result["average_turnover_20"] < 100000:
             continue
 
-        # Skip stocks with no trade on latest candle.
         if result["volume"] <= 0:
             continue
 

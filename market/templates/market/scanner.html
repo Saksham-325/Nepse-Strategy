@@ -61,8 +61,10 @@
 
     <h1>SuperTrend Scanner</h1>
     <p class="muted">
-        Scanned {{ total_scanned }} liquid stocks ·
-        SuperTrend 10,2 + EMA + RSI + Volume score out of 100
+       Scanned {{ total_scanned }} liquid stocks ·
+        Daily + Weekly + Monthly SuperTrend confluence score out of 100<br>
+        Backtested strong setup: 45.8% win rate, +0.82% average,
+        profit factor 1.27 (936 historical trades)
     </p>
 
     <h2>Fresh Green Flips — Last 2 Trading Days</h2>
@@ -93,6 +95,11 @@
                         {{ item.company.symbol }}
                     </a>
                     <div class="muted">{{ item.company.name }}</div>
+                    {% if item.strong_confluence %}
+                    <div style="color:#4ade80;font-weight:bold;">
+                    ⭐ Strong Confluence
+                    </div>
+                    {% endif %}
                 </td>
                 <td>Rs. {{ item.close|floatformat:2 }}</td>
                 <td>{{ item.flip_age }} day(s) ago<br>

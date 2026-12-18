@@ -128,3 +128,46 @@ def rsi(values, period=14):
             result[index] = 100 - (100 / (1 + relative_strength))
 
     return result
+
+
+
+def higher_timeframe_trends(candles, timeframe):
+    """Map each daily candle to weekly/monthly SuperTrend trend."""
+    from collections import OrderedDict
+
+    groups = OrderedDict()
+
+    for index, candle in enumerate(candles):
+        date = candle["date"]
+        if timeframe == "weekly":
+            key = date.fromordinal(date.toordinal() - date.weekday())
+        else:
+            key = date.replace(day=1)
+
+        if key not in groups:
+            groups[key] = {
+                "open": candle["open"],
+                "high": candle["high"],
+                "low": candle["low"],
+                "close": candle["close"],
+                "volume": candle["volume"],
+                "daily_indexes": [index],
+            }
+        else:
+            group = groups[key]
+            group["high"] = max(group["high"], candle["high"])
+            group["low"] = min(group["low"], candle["low"])
+            group["close"] = candle["close"]
+            group["volume"] += candle["volume"]
+            group["daily_indexes"].append(index)
+
+    grouped_candles = list(groups.values())
+    trend_values = supertrend(grouped_candles, period=10, factor=2.0)
+
+    result = [None] * len(candles)
+    for group, trend_item in zip(grouped_candles, trend_values):
+        trend = trend_item["trend"] if trend_item else None
+        for daily_index in group["daily_indexes"]:
+            result[daily_index] = trend
+
+    return result
