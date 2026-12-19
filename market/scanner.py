@@ -4,9 +4,11 @@ from datetime import timedelta
 from .broker import load_broker_analysis
 from .indicators import ema, higher_timeframe_trends, rsi, supertrend
 from .ipo import analyse_ipo
+from .levels import support_resistance
 from .models import Company, DailyPrice
 from .patterns import detect_candlesticks, price_action
 from .sleeping import sleeping_stock
+from .tradeplan import make_trade_plan
 
 
 def is_ordinary_share(company):
@@ -289,6 +291,27 @@ def analyse_company(company, candles, broker_data=None):
         and bearish_strength == 0
     )
 
+    levels = support_resistance(
+        candles,
+        sleeping=sleeping,
+        ema_values={
+            "EMA20": ema20[-1],
+            "EMA50": ema50[-1],
+            "EMA200": ema200[-1],
+        },
+        supertrend_value=latest_supertrend["value"],
+    )
+    strategy_type = (
+        "sleeping_breakout"
+        if sleeping and sleeping["stage"] == "Breakout"
+        else "fresh_flip"
+    )
+    trade_plan = make_trade_plan(
+        candles, levels,
+        sleeping=sleeping,
+        strategy_type=strategy_type,
+    )
+
     return {
         "company": company,
         "date": latest["date"],
@@ -309,6 +332,8 @@ def analyse_company(company, candles, broker_data=None):
         "candlesticks": candlesticks,
         "broker": broker_data,
         "sleeping": sleeping,
+        "levels": levels,
+        "trade_plan": trade_plan,
         "score": score,
         "reasons": reasons,
         "strong_confluence": strong_confluence,
@@ -397,6 +422,23 @@ def scan_ipo_stocks():
                 score -= 10
                 reasons.append("Broker distribution warning")
 
+        levels = support_resistance(
+            candles,
+            ema_values={
+                "EMA20": ema(closes, 20)[-1],
+                "EMA50": ema(closes, 50)[-1],
+                "EMA200": ema(closes, 200)[-1],
+            },
+            supertrend_value=(
+                supertrend_values[-1]["value"]
+                if supertrend_values[-1]
+                else None
+            ),
+        )
+        trade_plan = make_trade_plan(
+            candles, levels, strategy_type="ipo"
+        )
+
         results.append(
             {
                 "company": company,
@@ -408,6 +450,8 @@ def scan_ipo_stocks():
                 "rsi": rsi_values[-1] if rsi_values else None,
                 "ipo": ipo,
                 "broker": broker_data,
+                "levels": levels,
+                "trade_plan": trade_plan,
                 "score": max(0, min(100, score)),
                 "reasons": reasons,
             }
