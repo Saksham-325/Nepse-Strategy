@@ -1,0 +1,78 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Predictions - Nepse Strategy Lab</title>
+    <style>
+        body { margin:0; font-family:Arial,sans-serif;
+               background:#0f172a; color:#e5e7eb; }
+        .container { max-width:1300px; margin:0 auto;
+                     padding:24px 16px 48px; }
+        a { color:#4ade80; text-decoration:none; font-weight:bold; }
+        .muted { color:#94a3b8; }
+        table { width:100%; border-collapse:collapse;
+                background:#111827; margin-top:14px; }
+        th,td { padding:11px 12px; text-align:left;
+                border-bottom:1px solid #1f2937; vertical-align:top; }
+        th { color:#93c5fd; background:#172554; }
+    </style>
+</head>
+<body>
+<div class="container">
+    <a href="{% url 'scanner' %}">← Back to scanner</a>
+    <h1>📒 Prediction Paper Portfolio</h1>
+    <p class="muted">
+        Finished: {{ total_finished }} ·
+        Win rate: {{ win_rate|floatformat:1 }}% ·
+        Average net profit: {{ average_profit|floatformat:2 }}%
+    </p>
+
+    <table>
+        <thead>
+            <tr>
+                <th>Date</th><th>Symbol</th><th>Source</th>
+                <th>Status</th><th>Buy Range</th>
+                <th>Stop / T1 / T2</th><th>Entry / Exit</th>
+                <th>Profit %</th><th>Reasons</th>
+            </tr>
+        </thead>
+        <tbody>
+            {% for item in predictions %}
+            <tr>
+                <td>{{ item.signal_date }}</td>
+                <td>
+                    <a href="{% url 'stock_detail' item.company.symbol %}">
+                        {{ item.company.symbol }}
+                    </a>
+                    <div class="muted">{{ item.company.name }}</div>
+                </td>
+                <td>{{ item.source }}<br>
+                    <span class="muted">Score {{ item.score }}</span>
+                </td>
+                <td><strong>{{ item.get_status_display }}</strong></td>
+                <td>{{ item.buy_low }}–{{ item.buy_high }}</td>
+                <td>
+                    Stop {{ item.stop_loss }}<br>
+                    T1 {{ item.target_1 }}<br>
+                    T2 {{ item.target_2 }}
+                </td>
+                <td>
+                    Entry {{ item.entry_price|default:"-" }}<br>
+                    Exit {{ item.exit_price|default:"-" }}
+                </td>
+                <td>
+                    {% if item.profit_percent is not None %}
+                        {{ item.profit_percent|floatformat:2 }}%
+                    {% else %}-{% endif %}
+                </td>
+                <td class="muted">{{ item.reasons }}</td>
+            </tr>
+            {% empty %}
+            <tr><td colspan="9">No prediction saved yet.</td></tr>
+            {% endfor %}
+        </tbody>
+    </table>
+</div>
+</body>
+</html>

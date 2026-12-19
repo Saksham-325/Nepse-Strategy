@@ -110,3 +110,67 @@ class BrokerDailySummary(models.Model):
             f"{self.date} {self.company.symbol} "
             f"broker {self.broker.code} net {self.net_quantity}"
         )
+
+class Prediction(models.Model):
+    STATUS_CHOICES = [
+        ("pending", "Pending Entry"),
+        ("active", "Active"),
+        ("target_1", "Target 1 Hit"),
+        ("target_2", "Target 2 Hit"),
+        ("stop_loss", "Stop Loss Hit"),
+        ("expired", "Expired"),
+        ("no_entry", "No Entry - FOMO Avoided"),
+    ]
+
+    company = models.ForeignKey(
+        Company, on_delete=models.CASCADE, related_name="predictions"
+    )
+    signal_date = models.DateField()
+    source = models.CharField(max_length=100)
+    score = models.IntegerField(default=0)
+    close_price = models.DecimalField(max_digits=12, decimal_places=2)
+    buy_low = models.DecimalField(max_digits=12, decimal_places=2)
+    buy_high = models.DecimalField(max_digits=12, decimal_places=2)
+    entry_ref = models.DecimalField(max_digits=12, decimal_places=2)
+    stop_loss = models.DecimalField(max_digits=12, decimal_places=2)
+    target_1 = models.DecimalField(max_digits=12, decimal_places=2)
+    target_2 = models.DecimalField(max_digits=12, decimal_places=2)
+    units = models.IntegerField(default=0)
+    status = models.CharField(
+        max_length=20, choices=STATUS_CHOICES, default="pending"
+    )
+    entry_date = models.DateField(null=True, blank=True)
+    entry_price = models.DecimalField(
+        max_digits=12, decimal_places=2, null=True, blank=True
+    )
+    exit_date = models.DateField(null=True, blank=True)
+    exit_price = models.DecimalField(
+        max_digits=12, decimal_places=2, null=True, blank=True
+    )
+    profit_percent = models.DecimalField(
+        max_digits=8, decimal_places=2, null=True, blank=True
+    )
+    highest_price = models.DecimalField(
+        max_digits=12, decimal_places=2, null=True, blank=True
+    )
+    lowest_price = models.DecimalField(
+        max_digits=12, decimal_places=2, null=True, blank=True
+    )
+    reasons = models.TextField(blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["-signal_date", "-score"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["company", "signal_date", "source"],
+                name="unique_prediction_per_day_source",
+            )
+        ]
+
+    def __str__(self):
+        return (
+            f"{self.company.symbol} {self.signal_date} "
+            f"{self.source} {self.status}"
+        )

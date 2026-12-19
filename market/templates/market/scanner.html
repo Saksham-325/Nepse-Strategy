@@ -65,6 +65,7 @@
 <body>
 <div class="container">
     <a href="{% url 'home' %}">← Back to all stocks</a>
+    <p><a href="{% url 'predictions' %}">📒 Open Prediction Paper Portfolio</a></p>
 
     <h1>SuperTrend Scanner</h1>
     <p class="muted">
@@ -73,6 +74,62 @@
         Backtested strong setup: 45.8% win rate, +0.82% average,
         profit factor 1.27 (936 historical trades)
     </p>
+
+<h2>🏆 Top 3 Stocks To Buy — Paper Portfolio</h2>
+<p class="muted">
+    Only valid trade plans pass. If no stock passes,
+    Top 3 stays empty — no-trade day is also a decision.
+    Do not chase above buy range.
+</p>
+<table>
+    <thead>
+        <tr>
+            <th>Rank</th><th>Symbol</th><th>Source</th>
+            <th>Score</th><th>Close</th>
+            <th>Trade Plan</th><th>Reasons</th>
+        </tr>
+    </thead>
+    <tbody>
+        {% for item in top_3 %}
+        <tr>
+            <td><strong>#{{ forloop.counter }}</strong></td>
+            <td>
+                <a href="{% url 'stock_detail' item.company.symbol %}">
+                    {{ item.company.symbol }}
+                </a>
+                <div class="muted">{{ item.company.name }}</div>
+            </td>
+            <td>{{ item.source }}</td>
+            <td><span class="score">{{ item.score }}</span></td>
+            <td>Rs. {{ item.close|floatformat:2 }}</td>
+            <td class="plan">
+                <span class="valid">✅ Valid Plan</span><br>
+                Buy: {{ item.trade_plan.buy_low|floatformat:1 }}–{{ item.trade_plan.buy_high|floatformat:1 }}<br>
+                Stop: {{ item.trade_plan.stop_loss|floatformat:1 }}
+                ({{ item.trade_plan.net_loss_percent|floatformat:1 }}%)<br>
+                T1: {{ item.trade_plan.target_1|floatformat:1 }}
+                (+{{ item.trade_plan.net_profit_1_percent|floatformat:1 }}%)<br>
+                T2: {{ item.trade_plan.target_2|floatformat:1 }}
+                (+{{ item.trade_plan.net_profit_2_percent|floatformat:1 }}%)<br>
+                RR: {{ item.trade_plan.rr_1|floatformat:2 }} /
+                {{ item.trade_plan.rr_2|floatformat:2 }}<br>
+                Days to T1:
+                {{ item.trade_plan.estimated_days_low }}–{{ item.trade_plan.estimated_days_high }}<br>
+                Units (Rs.1 lakh, 1% risk):
+                {{ item.trade_plan.units }}
+            </td>
+            <td class="reasons">{{ item.reasons|join:" · " }}</td>
+        </tr>
+        {% empty %}
+        <tr>
+            <td colspan="7">
+                No stock passed all filters today.
+                No-trade day — protect capital.
+            </td>
+        </tr>
+        {% endfor %}
+    </tbody>
+</table>
 
     <h2>🚀 Alex IPO Strategy — New IPOs up to 1 Year</h2>
     <p class="muted">

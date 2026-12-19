@@ -11,4 +11,5 @@ urlpatterns = [
         name="candles_api",
     ),
     path("scanner/", views.scanner, name="scanner"),
+    path("predictions/", views.predictions, name="predictions"),
 ]
