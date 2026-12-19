@@ -4,7 +4,7 @@ from django.shortcuts import get_object_or_404, render
 
 from .indicators import ema, rsi, supertrend
 from .models import Company, DailyPrice
-from .scanner import scan_stocks
+from .scanner import scan_ipo_stocks, scan_stocks
 
 
 def home(request):
@@ -178,7 +178,7 @@ def candles_api(request, symbol):
 
 def scanner(request):
     results = scan_stocks()
-
+    ipo_stocks = scan_ipo_stocks()
     fresh_flips = [
         item
         for item in results
@@ -208,6 +208,7 @@ def scanner(request):
         "market/scanner.html",
         {
             "fresh_flips": fresh_flips,
+            "ipo_stocks": ipo_stocks,
             "sleeping_stocks": sleeping_stocks,
             "top_green": top_green,
             "total_scanned": len(results),

@@ -67,6 +67,46 @@
         profit factor 1.27 (936 historical trades)
     </p>
 
+    <h2>🚀 Alex IPO Strategy — New IPOs up to 1 Year</h2>
+<p class="muted">
+    Listing rise, then fall, then SuperTrend green flip.
+    Cycles 1-3 are trusted first; after cycle 3 accuracy decreases.
+</p>
+<table>
+    <thead>
+        <tr>
+            <th>Score</th><th>Symbol</th><th>Stage</th>
+            <th>Close</th><th>Cycle</th>
+            <th class="hide-mobile">Age</th>
+            <th class="hide-mobile">Fall from Peak</th>
+            <th>Reasons</th>
+        </tr>
+    </thead>
+    <tbody>
+        {% for item in ipo_stocks %}
+        <tr>
+            <td><span class="score">{{ item.score }}</span></td>
+            <td>
+                <a href="{% url 'stock_detail' item.company.symbol %}">
+                    {{ item.company.symbol }}
+                </a>
+                <div class="muted">{{ item.company.name }}</div>
+            </td>
+            <td><strong>{{ item.ipo.stage }}</strong></td>
+            <td>Rs. {{ item.close|floatformat:2 }}</td>
+            <td>{{ item.ipo.cycle_number }} / 3</td>
+            <td class="hide-mobile">{{ item.ipo.trading_age }} days</td>
+            <td class="hide-mobile">
+                {{ item.ipo.drawdown_percent|floatformat:1 }}%
+            </td>
+            <td class="reasons">{{ item.reasons|join:" · " }}</td>
+        </tr>
+        {% empty %}
+        <tr><td colspan="8">No new IPO found.</td></tr>
+        {% endfor %}
+    </tbody>
+</table>
+
     <h2>Fresh Green Flips — Last 2 Trading Days</h2>
     <p class="muted">
         These match your main rule: SuperTrend just turned green,

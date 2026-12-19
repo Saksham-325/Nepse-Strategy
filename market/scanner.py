@@ -3,6 +3,7 @@ from datetime import timedelta
 
 from .broker import load_broker_analysis
 from .indicators import ema, higher_timeframe_trends, rsi, supertrend
+from .ipo import analyse_ipo
 from .models import Company, DailyPrice
 from .patterns import detect_candlesticks, price_action
 from .sleeping import sleeping_stock
@@ -10,7 +11,9 @@ from .sleeping import sleeping_stock
 
 def is_ordinary_share(company):
     name = company.name.lower()
-    blocked_words = ["debenture", "promoter", "mutual fund", "fund", "bond", "%"]
+    blocked_words = [
+        "debenture", "promoter", "mutual fund", "fund", "bond", "%"
+    ]
     return not any(word in name for word in blocked_words)
 
 
@@ -342,3 +345,93 @@ def scan_stocks():
 
     results.sort(key=lambda item: item["score"], reverse=True)
     return results
+
+
+def scan_ipo_stocks():
+    """Alex IPO strategy: new IPOs up to 1 year, cycles 1-5."""
+    candles_by_company = load_candles_by_company(limit_per_company=300)
+    broker_by_company = load_broker_analysis()
+    results = []
+
+    for company, candles in candles_by_company.items():
+        if not is_ordinary_share(company):
+            continue
+        if len(candles) < 25 or candles[-1]["volume"] <= 0:
+            continue
+        if company.prices.count() > 250:
+            continue
+
+        supertrend_values = supertrend(candles, period=10, factor=2.0)
+        ipo = analyse_ipo(candles, supertrend_values)
+        if not ipo:
+            continue
+
+        closes = [candle["close"] for candle in candles]
+        volumes = [candle["volume"] for candle in candles]
+        average_volume = (
+            sum(volumes[-21:-1]) / len(volumes[-21:-1])
+            if len(volumes) > 1
+            else volumes[-1]
+        )
+        volume_ratio = (
+            volumes[-1] / average_volume if average_volume else 0
+        )
+        rsi_values = rsi(closes, 14)
+        broker_data = broker_by_company.get(company.id)
+
+        score = ipo["score"]
+        reasons = list(ipo["reasons"])
+
+        if volume_ratio >= 1.5:
+            score += 10
+            reasons.append(f"Volume confirmation {volume_ratio:.1f}x")
+        elif volume_ratio < 0.7:
+            score -= 5
+            reasons.append(f"Weak volume {volume_ratio:.1f}x")
+
+        if broker_data:
+            if broker_data["top_buyer_share"] >= 15:
+                score += 5
+                reasons.append("Broker accumulation")
+            if broker_data["top_seller_share"] >= 20:
+                score -= 10
+                reasons.append("Broker distribution warning")
+
+        results.append(
+            {
+                "company": company,
+                "date": candles[-1].get("date")
+                or candles[-1].get("time"),
+                "close": closes[-1],
+                "volume": volumes[-1],
+                "volume_ratio": volume_ratio,
+                "rsi": rsi_values[-1] if rsi_values else None,
+                "ipo": ipo,
+                "broker": broker_data,
+                "score": max(0, min(100, score)),
+                "reasons": reasons,
+            }
+        )
+
+    def stage_priority(item):
+        stage = item["ipo"]["stage"]
+        if "Buy Signal" in stage:
+            return 0
+        if stage.startswith("Waiting"):
+            return 1
+        if "Running" in stage:
+            return 2
+        if "Finished" in stage:
+            return 4
+        return 3
+
+    return sorted(
+        results,
+        key=lambda item: (
+            stage_priority(item),
+            item["ipo"]["cycle_number"]
+            if "Buy Signal" in item["ipo"]["stage"]
+            else item["ipo"]["next_cycle"],
+            -item["score"],
+        ),
+    )
