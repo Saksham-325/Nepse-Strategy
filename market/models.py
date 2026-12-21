@@ -174,3 +174,58 @@ class Prediction(models.Model):
             f"{self.company.symbol} {self.signal_date} "
             f"{self.source} {self.status}"
         )
+
+
+class PortfolioHolding(models.Model):
+    company = models.OneToOneField(
+        Company,
+        on_delete=models.CASCADE,
+        related_name="portfolio_holding",
+    )
+    manual_wacc = models.DecimalField(
+        max_digits=12,
+        decimal_places=2,
+        null=True,
+        blank=True,
+        help_text="WACC from MeroShare. Leave blank for auto WACC.",
+    )
+    target_price = models.DecimalField(
+        max_digits=12, decimal_places=2, null=True, blank=True
+    )
+    stop_loss = models.DecimalField(
+        max_digits=12, decimal_places=2, null=True, blank=True
+    )
+    note = models.TextField(blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    def __str__(self):
+        return f"Portfolio {self.company.symbol}"
+
+
+class HoldingPurchase(models.Model):
+    holding = models.ForeignKey(
+        PortfolioHolding,
+        on_delete=models.CASCADE,
+        related_name="purchases",
+    )
+    buy_date = models.DateField()
+    units = models.PositiveIntegerField()
+    buy_price = models.DecimalField(max_digits=12, decimal_places=2)
+    buying_charges = models.DecimalField(
+        max_digits=12,
+        decimal_places=2,
+        default=0,
+        help_text="Total buying commission/charges in rupees",
+    )
+    note = models.CharField(max_length=255, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["buy_date", "id"]
+
+    def __str__(self):
+        return (
+            f"{self.holding.company.symbol} "
+            f"{self.units} @ {self.buy_price}"
+        )
