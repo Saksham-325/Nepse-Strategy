@@ -3,8 +3,16 @@ from django.http import JsonResponse
 from django.shortcuts import get_object_or_404, render
 from .models import Company, DailyPrice, Prediction
 from .indicators import ema, rsi, supertrend
-from .models import Company, DailyPrice
+from .models import (
+    Company,
+    DailyPrice,
+    HoldingPurchase,
+    PortfolioHolding,
+    Prediction,
+)
 from .scanner import scan_ipo_stocks, scan_stocks
+from decimal import Decimal
+from django.shortcuts import redirect
 
 
 def home(request):
@@ -309,5 +317,142 @@ def predictions(request):
             "total_finished": len(finished),
             "win_rate": win_rate,
             "average_profit": average_profit,
+        },
+    )
+
+
+
+
+def portfolio(request):
+    def decimal_or_none(name):
+        value = request.POST.get(name, "").strip()
+        return Decimal(value) if value else None
+
+    if request.method == "POST":
+        symbol = request.POST.get("symbol", "").strip().upper()
+        company = Company.objects.filter(symbol=symbol).first()
+
+        if company:
+            holding, _ = PortfolioHolding.objects.get_or_create(
+                company=company
+            )
+
+            manual_wacc = decimal_or_none("manual_wacc")
+            target_price = decimal_or_none("target_price")
+            stop_loss = decimal_or_none("stop_loss")
+            note = request.POST.get("note", "").strip()
+
+            if manual_wacc is not None:
+                holding.manual_wacc = manual_wacc
+            if target_price is not None:
+                holding.target_price = target_price
+            if stop_loss is not None:
+                holding.stop_loss = stop_loss
+            if note:
+                holding.note = note
+            holding.save()
+
+            HoldingPurchase.objects.create(
+                holding=holding,
+                buy_date=request.POST.get("buy_date"),
+                units=int(request.POST.get("units")),
+                buy_price=Decimal(request.POST.get("buy_price")),
+                buying_charges=(
+                    decimal_or_none("buying_charges") or Decimal("0")
+                ),
+            )
+
+        return redirect("portfolio")
+
+    rows = []
+    total_invested = Decimal("0")
+    total_value = Decimal("0")
+
+    holdings = (
+        PortfolioHolding.objects.select_related("company")
+        .prefetch_related("purchases")
+        .all()
+    )
+
+    for holding in holdings:
+        purchases = list(holding.purchases.all())
+        units = sum(purchase.units for purchase in purchases)
+        if units == 0:
+            continue
+
+        purchase_cost = sum(
+            (
+                purchase.units * purchase.buy_price
+                + purchase.buying_charges
+                for purchase in purchases
+            ),
+            Decimal("0"),
+        )
+        auto_wacc = purchase_cost / units
+        wacc = holding.manual_wacc or auto_wacc
+        invested = wacc * units
+
+        latest = (
+            DailyPrice.objects.filter(company=holding.company)
+            .order_by("-date")
+            .first()
+        )
+        current_price = latest.close if latest else wacc
+        current_value = current_price * units
+        profit_rs = current_value - invested
+        profit_percent = (
+            (current_price - wacc) / wacc * 100 if wacc else Decimal("0")
+        )
+        estimated_net_percent = profit_percent - Decimal("0.6")
+
+        stop_percent = None
+        if holding.stop_loss:
+            stop_percent = (holding.stop_loss - wacc) / wacc * 100
+
+        target_percent = None
+        if holding.target_price:
+            target_percent = (holding.target_price - wacc) / wacc * 100
+
+        total_invested += invested
+        total_value += current_value
+
+        rows.append(
+            {
+                "holding": holding,
+                "units": units,
+                "auto_wacc": auto_wacc,
+                "wacc": wacc,
+                "wacc_type": "MeroShare" if holding.manual_wacc else "Auto",
+                "current_price": current_price,
+                "latest_date": latest.date if latest else None,
+                "invested": invested,
+                "current_value": current_value,
+                "profit_rs": profit_rs,
+                "profit_percent": profit_percent,
+                "estimated_net_percent": estimated_net_percent,
+                "stop_percent": stop_percent,
+                "target_percent": target_percent,
+            }
+        )
+
+    total_profit = total_value - total_invested
+    total_profit_percent = (
+        total_profit / total_invested * 100
+        if total_invested
+        else Decimal("0")
+    )
+
+    return render(
+        request,
+        "market/portfolio.html",
+        {
+            "rows": rows,
+            "companies": Company.objects.filter(is_active=True).order_by(
+                "symbol"
+            ),
+            "total_invested": total_invested,
+            "total_value": total_value,
+            "total_profit": total_profit,
+            "total_profit_percent": total_profit_percent,
         },
     )

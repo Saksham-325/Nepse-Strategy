@@ -12,4 +12,5 @@ urlpatterns = [
     ),
     path("scanner/", views.scanner, name="scanner"),
     path("predictions/", views.predictions, name="predictions"),
+    path("portfolio/", views.portfolio, name="portfolio"),
 ]
