@@ -1,0 +1,11 @@
+{
+  "rewrites": [
+    { "source": "/(.*)", "destination": "/api/index.py" }
+  ],
+  "functions": {
+    "api/index.py": {
+      "includeFiles": "db.sqlite3",
+      "maxDuration": 60
+    }
+  }
+}
