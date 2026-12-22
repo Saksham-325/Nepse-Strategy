@@ -1,0 +1,36 @@
+{% load static %}
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>{% block title %}NEPSE Intelligence Pro{% endblock %}</title>
+    <link rel="stylesheet" href="{% static 'market/site.css' %}">
+    {% block extra_head %}{% endblock %}
+</head>
+<body>
+    <a class="skip-link" href="#main">Skip to content</a>
+    <header class="topbar">
+        <nav class="nav" aria-label="Main navigation">
+            <a class="brand" href="{% url 'dashboard' %}">NEPSE <span>Intelligence Pro</span></a>
+            <button class="nav-toggle" type="button" aria-expanded="false" aria-controls="nav-links" hidden>Menu</button>
+            <div class="navlinks" id="nav-links">
+                <a href="{% url 'dashboard' %}">Dashboard</a>
+                <a href="{% url 'scanner' %}">Scanner</a>
+                <a href="{% url 'broker_zone' %}">Broker Zone</a>
+                <a href="{% url 'future_boom' %}">Future Boom</a>
+                <a href="{% url 'ai_signals' %}">Muse AI Signals</a>
+                <a href="{% url 'events' %}">News &amp; Events</a>
+                <a href="{% url 'case_studies' %}">Case Studies</a>
+                <a href="{% url 'predictions' %}">Predictions</a>
+                <a href="{% url 'portfolio' %}">Portfolio WACC</a>
+                <a href="{% url 'home' %}">All Stocks</a>
+            </div>
+        </nav>
+    </header>
+    <main class="container" id="main">{% block content %}{% endblock %}</main>
+    <footer class="container muted">After-close analysis only. No profit is guaranteed. Backtest + paper trade before real money.</footer>
+    <script src="{% static 'market/site.js' %}" defer></script>
+    {% block extra_scripts %}{% endblock %}
+</body>
+</html>

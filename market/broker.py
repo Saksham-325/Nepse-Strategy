@@ -100,3 +100,71 @@ def load_broker_analysis():
         }
 
     return result
+
+def _available_dates(limit=30):
+    return list(
+        BrokerDailySummary.objects.order_by("-date")
+        .values_list("date", flat=True)
+        .distinct()[:limit]
+    )[::-1]
+
+
+def load_multi_day_broker_flow(days=20, limit=20):
+    """Top net buyer/seller brokers over the last N available summary days.
+
+    Uses stored BrokerDailySummary rows only.  If fewer days exist, the
+    result says how many were actually available; nothing is invented.
+    """
+    dates = _available_dates(limit=max(days, 1))
+    if not dates:
+        return {"days_requested": days, "days_available": 0, "dates": [], "buyers": [], "sellers": []}
+    rows = (
+        BrokerDailySummary.objects.filter(date__in=dates)
+        .values("broker__code", "broker__name", "date", "buy_quantity", "sell_quantity", "net_quantity")
+    )
+    agg = {}
+    for row in rows:
+        code = row["broker__code"]
+        item = agg.setdefault(code, {
+            "broker_code": code, "broker_name": row["broker__name"] or "",
+            "buy_quantity": 0, "sell_quantity": 0, "net_quantity": 0,
+            "positive_days": 0, "negative_days": 0, "active_days": 0,
+            "daily_net": {},
+        })
+        item["buy_quantity"] += row["buy_quantity"]
+        item["sell_quantity"] += row["sell_quantity"]
+        item["net_quantity"] += row["net_quantity"]
+        item["daily_net"][row["date"]] = item["daily_net"].get(row["date"], 0) + row["net_quantity"]
+    for item in agg.values():
+        nets = [item["daily_net"].get(d, 0) for d in dates]
+        item["positive_days"] = sum(1 for n in nets if n > 0)
+        item["negative_days"] = sum(1 for n in nets if n < 0)
+        item["active_days"] = sum(1 for n in nets if n != 0)
+        item["persistence"] = round(item["positive_days"] / len(dates) * 100, 1) if dates else 0
+        # Rotation: first half vs second half direction change.
+        half = max(1, len(nets) // 2)
+        first, second = sum(nets[:half]), sum(nets[half:])
+        if first > 0 and second < 0:
+            item["rotation"] = "Accumulation → Distribution"
+        elif first < 0 and second > 0:
+            item["rotation"] = "Distribution → Accumulation"
+        elif second > 0:
+            item["rotation"] = "Persistent accumulation"
+        elif second < 0:
+            item["rotation"] = "Persistent distribution"
+        else:
+            item["rotation"] = "Neutral"
+        item.pop("daily_net", None)
+    ordered = sorted(agg.values(), key=lambda x: x["net_quantity"], reverse=True)
+    return {
+        "days_requested": days,
+        "days_available": len(dates),
+        "dates": dates,
+        "latest_date": dates[-1] if dates else None,
+        "buyers": [x for x in ordered if x["net_quantity"] > 0][:limit],
+        "sellers": [x for x in reversed(ordered) if x["net_quantity"] < 0][:limit],
+    }
+
+
+def load_broker_windows():
+    return {days: load_multi_day_broker_flow(days=days, limit=10) for days in (5, 10, 20, 30)}

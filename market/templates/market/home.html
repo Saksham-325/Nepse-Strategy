@@ -1,71 +1,7 @@
-<!DOCTYPE html>
-<html lang="en">
-<head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Nepse Strategy Lab</title>
-    <style>
-        body {
-            margin: 0;
-            font-family: Arial, sans-serif;
-            background: #0f172a;
-            color: #e5e7eb;
-        }
-        .container {
-            max-width: 1100px;
-            margin: 0 auto;
-            padding: 24px 16px 48px;
-        }
-        h1 { margin-bottom: 6px; }
-        .subtitle { color: #94a3b8; margin-top: 0; }
-        form {
-            display: flex;
-            gap: 10px;
-            margin: 24px 0;
-        }
-        input {
-            flex: 1;
-            padding: 12px 14px;
-            border-radius: 10px;
-            border: 1px solid #334155;
-            background: #111827;
-            color: #f9fafb;
-            font-size: 16px;
-        }
-        button {
-            padding: 12px 20px;
-            border: 0;
-            border-radius: 10px;
-            background: #16a34a;
-            color: white;
-            font-weight: bold;
-            cursor: pointer;
-        }
-        table {
-            width: 100%;
-            border-collapse: collapse;
-            background: #111827;
-            border-radius: 14px;
-            overflow: hidden;
-        }
-        th, td {
-            padding: 12px 14px;
-            text-align: left;
-            border-bottom: 1px solid #1f2937;
-        }
-        th { color: #93c5fd; background: #172554; }
-        a { color: #4ade80; text-decoration: none; font-weight: bold; }
-        a:hover { text-decoration: underline; }
-        .muted { color: #94a3b8; }
-        @media (max-width: 700px) {
-            .hide-mobile { display: none; }
-            form { flex-direction: column; }
-        }
-    </style>
-</head>
-<body>
-<div class="container">
-    <h1>Nepse Strategy Lab</h1>
+{% extends "market/base.html" %}
+{% block title %}All Stocks | NEPSE{% endblock %}
+{% block content %}
+<h1>Nepse Strategy Lab</h1>
     <p class="subtitle">
         Personal after-close NEPSE strategy website ·
         {{ total_companies }} stocks with history
@@ -74,17 +10,18 @@
     <a href="{% url 'scanner' %}">🔍 Open SuperTrend Scanner</a>
     </p>
 
-    <form method="get">
+    <form method="get" class="form-row" role="search">
         <input
             type="text"
-            name="q"
+            name="q" aria-label="Search symbol or company"
             value="{{ query }}"
             placeholder="Search symbol or company, example: NABIL"
         >
         <button type="submit">Search</button>
     </form>
 
-    <table>
+    <div class="table-scroll" role="region" aria-label="Data table" tabindex="0">
+<table>
         <thead>
             <tr>
                 <th>Symbol</th>
@@ -115,5 +52,4 @@
         </tbody>
     </table>
 </div>
-</body>
-</html>
+{% endblock %}

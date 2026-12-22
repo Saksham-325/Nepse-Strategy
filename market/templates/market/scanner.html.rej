@@ -1,0 +1,10 @@
+diff a/nepse_lab/market/templates/market/scanner.html b/nepse_lab/market/templates/market/scanner.html	(rejected hunks)
+@@ -65,7 +65,7 @@
+ <body>
+ <div class="container">
+     <a href="{% url 'home' %}">← Back to all stocks</a>
+-    <p><a href="{% url 'predictions' %}">📒 Open Prediction Paper Portfolio</a></p>
++    <p><a href="{% url 'dashboard' %}">🏠 Dashboard</a> · <a href="{% url 'broker_zone' %}">Broker Zone</a> · <a href="{% url 'ai_signals' %}">Muse AI Signals</a> · <a href="{% url 'events' %}">News & Events</a> · <a href="{% url 'predictions' %}">📒 Prediction Paper Portfolio</a> · <a href="{% url 'portfolio' %}">💼 Portfolio WACC</a></p>
+ 
+     <h1>SuperTrend Scanner</h1>
+     <p class="muted">

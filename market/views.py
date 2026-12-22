@@ -1,18 +1,22 @@
+from datetime import date
+from decimal import Decimal
+
 from django.db.models import Count, Max, OuterRef, Subquery
 from django.http import JsonResponse
-from django.shortcuts import get_object_or_404, render
-from .models import Company, DailyPrice, Prediction
+from django.shortcuts import get_object_or_404, redirect, render
+
+from .ai_decision import decide
+from .broker import load_broker_windows, load_multi_day_broker_flow
 from .indicators import ema, rsi, supertrend
 from .models import (
     Company,
     DailyPrice,
     HoldingPurchase,
+    MarketEvent,
     PortfolioHolding,
     Prediction,
 )
 from .scanner import scan_ipo_stocks, scan_stocks
-from decimal import Decimal
-from django.shortcuts import redirect
 
 
 def home(request):
@@ -209,36 +213,38 @@ def scanner(request):
 
     for item in results:
         is_fresh = (
-        item["supertrend_trend"] == 1
-        and item["flip_age"] is not None
-        and item["flip_age"] <= 2
-    )
-    is_sleeping_signal = (
-        item["sleeping"]
-        and item["sleeping"]["stage"] in ("Waking Up", "Breakout")
-    )
-    if (
-        (is_fresh or is_sleeping_signal)
-        and item["trade_plan"]
-        and item["trade_plan"]["valid"]
-    ):
-        source = (
-            f"Sleeping {item['sleeping']['stage']}"
-            if is_sleeping_signal
-            else "Fresh SuperTrend Flip"
+            item["supertrend_trend"] == 1
+            and item["flip_age"] is not None
+            and item["flip_age"] <= 2
         )
-        top_candidates.append(
-            {
-                "company": item["company"],
-                "source": source,
-                "score": item["score"],
-                "close": item["close"],
-                "trade_plan": item["trade_plan"],
-                "reasons": item["reasons"],
-                "rank_score": item["score"]
-                + item["trade_plan"]["rr_1"] * 10,
-            }
+        is_sleeping_signal = (
+            item["sleeping"]
+            and item["sleeping"]["stage"] in ("Waking Up", "Breakout")
         )
+        if (
+            (is_fresh or is_sleeping_signal)
+            and item["trade_plan"]
+            and item["trade_plan"]["valid"]
+        ):
+            source = (
+                f"Sleeping {item['sleeping']['stage']}"
+                if is_sleeping_signal
+                else "Fresh SuperTrend Flip"
+            )
+            top_candidates.append(
+                {
+                    "company": item["company"],
+                    "source": source,
+                    "score": item["score"],
+                    "close": item["close"],
+                    "trade_plan": item["trade_plan"],
+                    "reasons": item["reasons"],
+                    "rank_score": item["score"]
+                    + item["trade_plan"]["rr_1"] * 10,
+                    "broker": item.get("broker") or {},
+                    "sleeping": item.get("sleeping") or {},
+                }
+            )
 
     top_candidates.sort(
     key=lambda item: item["rank_score"], reverse=True)
@@ -250,6 +256,9 @@ def scanner(request):
         top_3.append(item)
         if len(top_3) == 3:
             break
+    for item in top_3:
+        item["ai"] = decide(item)["decision"]
+
     fresh_flips = [
         item
         for item in results
@@ -456,3 +465,66 @@ def portfolio(request):
             "total_profit_percent": total_profit_percent,
         },
     )
+
+def dashboard(request):
+    latest_date = DailyPrice.objects.aggregate(latest=Max("date"))["latest"]
+    upcoming_events = MarketEvent.objects.filter(event_date__gte=date.today()).order_by("event_date")[:5]
+    return render(request, "market/dashboard.html", {
+        "latest_date": latest_date,
+        "total_companies": Company.objects.filter(is_active=True).count(),
+        "upcoming_events": upcoming_events,
+    })
+
+
+def broker_zone(request):
+    try:
+        days = int(request.GET.get("days", 20))
+    except ValueError:
+        days = 20
+    if days not in (5, 10, 20, 30):
+        days = 20
+    flow = load_multi_day_broker_flow(days=days, limit=20)
+    windows = load_broker_windows()
+    return render(request, "market/broker_zone.html", {
+        "days": days, "flow": flow, "windows": windows,
+        "contract_data_available": False,
+    })
+
+
+def events(request):
+    today = date.today()
+    upcoming = MarketEvent.objects.select_related("company").filter(event_date__gte=today).order_by("event_date")
+    recent = MarketEvent.objects.select_related("company").filter(event_date__lt=today).order_by("-event_date")[:30]
+    return render(request, "market/events.html", {"upcoming": upcoming, "recent": recent})
+
+
+def case_studies(request):
+    return render(request, "market/case_studies.html", {})
+
+
+def future_boom(request):
+    results = scan_stocks()
+    candidates = sorted(
+        [i for i in results if i.get("sleeping") and i["sleeping"]["stage"] in ("Sleeping", "Waking Up", "Breakout")],
+        key=lambda i: i["sleeping"]["score"], reverse=True,
+    )[:30]
+    for item in candidates:
+        item["ai"] = decide(item)["decision"]
+    return render(request, "market/future_boom.html", {
+        "candidates": candidates, "total_scanned": len(results),
+    })
+
+
+def ai_signals(request):
+    results = scan_stocks()
+    shortlist = []
+    for item in results:
+        if item.get("trade_plan") and item["trade_plan"].get("valid"):
+            enriched = dict(item)
+            enriched["ai"] = decide(item)["decision"]
+            shortlist.append(enriched)
+        if len(shortlist) >= 10:
+            break
+    return render(request, "market/ai_signals.html", {
+        "signals": shortlist, "total_scanned": len(results),
+    })

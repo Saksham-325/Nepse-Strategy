@@ -1,0 +1,141 @@
+{% extends "market/base.html" %}
+{% block title %}Portfolio WACC | NEPSE{% endblock %}
+{% block content %}
+<a href="{% url 'scanner' %}">← Back to scanner</a>
+    <h1>💼 My Portfolio — WACC</h1>
+    <p class="muted">
+        Invested: Rs. {{ total_invested|floatformat:2 }} ·
+        Current value: Rs. {{ total_value|floatformat:2 }} ·
+        Profit/Loss: Rs. {{ total_profit|floatformat:2 }}
+        ({{ total_profit_percent|floatformat:2 }}%)
+    </p>
+
+    <div class="card">
+        <h2>Add bought stock</h2>
+        <form method="post">
+            {% csrf_token %}
+            <div class="grid">
+                <label>Symbol
+                    <input name="symbol" list="symbols" required
+                           placeholder="Example: NABIL">
+                    <datalist id="symbols">
+                        {% for company in companies %}
+                        <option value="{{ company.symbol }}">
+                            {{ company.name }}
+                        </option>
+                        {% endfor %}
+                    </datalist>
+                </label>
+                <label>Buy date
+                    <input type="date" name="buy_date" required>
+                </label>
+                <label>Units / kitta
+                    <input type="number" name="units" min="1" required>
+                </label>
+                <label>Buy price
+                    <input type="number" name="buy_price" step="0.01"
+                           min="0.01" required>
+                </label>
+                <label>Buying charges Rs. (optional)
+                    <input type="number" name="buying_charges" step="0.01"
+                           min="0" placeholder="Total commission/charges">
+                </label>
+                <label>MeroShare WACC (optional)
+                    <input type="number" name="manual_wacc" step="0.01"
+                           min="0.01" placeholder="Leave blank for auto">
+                </label>
+                <label>Target price (optional)
+                    <input type="number" name="target_price" step="0.01"
+                           min="0.01">
+                </label>
+                <label>Stop-loss price (optional)
+                    <input type="number" name="stop_loss" step="0.01"
+                           min="0.01">
+                </label>
+                <label>Note / reason (optional)
+                    <input name="note" placeholder="Why did you buy?">
+                </label>
+            </div>
+            <button type="submit">Add to portfolio</button>
+        </form>
+        <p class="muted">
+            Add the same symbol again for another buy; units and auto WACC
+            will combine. If MeroShare WACC already includes buying charges,
+            enter that WACC and leave buying charges blank.
+        </p>
+    </div>
+
+    <div class="table-scroll" role="region" aria-label="Data table" tabindex="0">
+<table>
+        <thead>
+            <tr>
+                <th>Symbol</th><th>Units</th><th>WACC</th>
+                <th>Current</th><th>Invested / Value</th>
+                <th>Profit / Loss</th><th>Stop-loss</th><th>Target</th>
+            </tr>
+        </thead>
+        <tbody>
+            {% for row in rows %}
+            <tr>
+                <td>
+                    <a href="{% url 'stock_detail' row.holding.company.symbol %}">
+                        {{ row.holding.company.symbol }}
+                    </a>
+                    <div class="muted">{{ row.holding.company.name }}</div>
+                    {% if row.holding.note %}
+                    <div class="muted">{{ row.holding.note }}</div>
+                    {% endif %}
+                </td>
+                <td>{{ row.units }}</td>
+                <td>
+                    Rs. {{ row.wacc|floatformat:2 }}
+                    <div class="muted">{{ row.wacc_type }} WACC</div>
+                </td>
+                <td>
+                    Rs. {{ row.current_price|floatformat:2 }}
+                    <div class="muted">{{ row.latest_date }}</div>
+                </td>
+                <td>
+                    Rs. {{ row.invested|floatformat:2 }}<br>
+                    <span class="muted">
+                        Value Rs. {{ row.current_value|floatformat:2 }}
+                    </span>
+                </td>
+                <td class="{% if row.profit_rs >= 0 %}positive{% else %}negative{% endif %}">
+                    Rs. {{ row.profit_rs|floatformat:2 }}<br>
+                    {{ row.profit_percent|floatformat:2 }}%<br>
+                    <span class="muted">
+                        Est. net {{ row.estimated_net_percent|floatformat:2 }}%
+                    </span>
+                </td>
+                <td>
+                    {% if row.holding.stop_loss %}
+                        Rs. {{ row.holding.stop_loss|floatformat:2 }}<br>
+                        <span class="negative">
+                            {{ row.stop_percent|floatformat:2 }}% from WACC
+                        </span>
+                    {% else %}-{% endif %}
+                </td>
+                <td>
+                    {% if row.holding.target_price %}
+                        Rs. {{ row.holding.target_price|floatformat:2 }}<br>
+                        <span class="positive">
+                            +{{ row.target_percent|floatformat:2 }}% from WACC
+                        </span>
+                    {% else %}-{% endif %}
+                </td>
+            </tr>
+            {% empty %}
+            <tr>
+                <td colspan="8">No bought stock added yet.</td>
+            </tr>
+            {% endfor %}
+        </tbody>
+    </table>
+</div>
+
+    <p class="muted">
+        Estimated net subtracts about 0.6% selling cost from profit %.
+        Tax is not included.
+    </p>
+{% endblock %}

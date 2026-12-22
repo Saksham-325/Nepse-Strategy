@@ -229,3 +229,49 @@ class HoldingPurchase(models.Model):
             f"{self.holding.company.symbol} "
             f"{self.units} @ {self.buy_price}"
         )
+
+class MarketEvent(models.Model):
+    class Category(models.TextChoices):
+        MONETARY_POLICY = "monetary_policy", "Monetary Policy"
+        BUDGET = "budget", "Budget / Economic Speech"
+        AGM = "agm", "AGM"
+        DIVIDEND = "dividend", "Dividend / Book Closure"
+        RESULTS = "results", "Quarterly / Annual Results"
+        RIGHTS = "rights", "Rights / Bonus Issue"
+        COMPANY = "company", "Company News"
+        MACRO = "macro", "Macro / Policy"
+        SECTOR = "sector", "Sector News"
+
+    class Impact(models.TextChoices):
+        POSITIVE = "positive", "Positive"
+        NEGATIVE = "negative", "Negative"
+        NEUTRAL = "neutral", "Neutral"
+        UNCERTAIN = "uncertain", "Uncertain"
+
+    title = models.CharField(max_length=255)
+    category = models.CharField(max_length=30, choices=Category.choices)
+    event_date = models.DateField()
+    company = models.ForeignKey(
+        Company, on_delete=models.SET_NULL, null=True, blank=True,
+        related_name="events",
+    )
+    sector = models.CharField(max_length=100, blank=True)
+    impact = models.CharField(
+        max_length=20, choices=Impact.choices, default=Impact.UNCERTAIN
+    )
+    verified = models.BooleanField(
+        default=False,
+        help_text="True only when checked against an official/reliable source.",
+    )
+    source_name = models.CharField(max_length=150, blank=True)
+    source_url = models.URLField(blank=True)
+    summary = models.TextField(blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ["event_date", "-created_at"]
+        indexes = [models.Index(fields=["event_date"]), models.Index(fields=["category", "event_date"])]
+
+    def __str__(self):
+        return f"{self.event_date} {self.title}"

@@ -1,0 +1,24 @@
+{% extends "market/base.html" %}{% block content %}
+<section class="hero"><h1>Understand the Market. Detect Opportunities. Trade with Discipline.</h1>
+<p class="muted">Latest candle date: {{ latest_date|default:"No data yet" }} · Active companies: {{ total_companies }} · Python calculates evidence, Muse AI explains it. No invented data.</p>
+<p><a href="{% url 'scanner' %}">Open Scanner →</a> &nbsp; <a href="{% url 'ai_signals' %}">Muse AI Signals →</a></p></section>
+<h2>Broker Zone</h2><div class="grid">
+<div class="card"><h3>Accumulation / Distribution</h3><p class="muted">5/10/20/30-day broker net flow, persistence and rotation.</p><span class="badge">Live from stored summaries</span><p><a href="{% url 'broker_zone' %}">Open Broker Zone</a></p></div>
+<div class="card"><h3>Fake-Flow Filter</h3><p class="muted">Raw flow vs suspicious bulk/pair/cross flow vs adjusted genuine flow.</p><span class="badge data">Contract import pending</span></div>
+<div class="card"><h3>BO-to-BO Transfer Check</h3><p class="muted">Holding jump without matching live-market quantity = possible off-market transfer — verify.</p><span class="badge planned">Needs holding-change data</span></div>
+<div class="card"><h3>Broker HeatMap / Entry-Exit</h3><p class="muted">Planned from multi-day broker persistence data.</p><span class="badge planned">Planned</span></div></div>
+<h2>Premium Scanners</h2><div class="grid">
+<div class="card"><h3>Top 3 + Trade Plans</h3><p class="muted">Valid plan only; empty Top 3 means no-trade day.</p><span class="badge">Working</span><p><a href="{% url 'scanner' %}">Open Scanner</a></p></div>
+<div class="card"><h3>Future Boom Candidates</h3><p class="muted">Sleeping/waking/breakout bases. Probability only, never guarantee.</p><span class="badge">Working</span><p><a href="{% url 'future_boom' %}">Open Candidates</a></p></div>
+<div class="card"><h3>IPO Cycle Strategy</h3><p class="muted">Alex IPO cycles 1–5, Buy Signal first.</p><span class="badge">Working in Scanner</span></div>
+<div class="card"><h3>Breakout / Sideways / Unusual Volume</h3><p class="muted">Partly inside scanner; dedicated pages planned after backtest.</p><span class="badge planned">Planned</span></div></div>
+<h2>Share Information</h2><div class="grid">
+<div class="card"><h3>All Stocks & Charts</h3><p class="muted">Daily/weekly/monthly candles, EMA, SuperTrend, RSI, volume.</p><span class="badge">Working</span><p><a href="{% url 'home' %}">Open Stocks</a></p></div>
+<div class="card"><h3>Sector Rotation / Fundamentals</h3><p class="muted">Needs verified sector, index and fundamental data import.</p><span class="badge data">Data needed</span></div>
+<div class="card"><h3>Dividends / Mutual Funds</h3><p class="muted">Needs verified dividend and mutual-fund data source.</p><span class="badge data">Data needed</span></div></div>
+<h2>News, Events, Case Studies & Muse AI</h2><div class="grid">
+<div class="card"><h3>News & Events Calendar</h3><p class="muted">Monetary policy, budget bhashan, AGM, dividend, results, rights.</p><span class="badge">Working</span><p><a href="{% url 'events' %}">Open Events</a></p>
+{% for e in upcoming_events %}<p>{{ e.event_date }} — {{ e.title }}</p>{% empty %}<p class="muted">No upcoming event saved yet.</p>{% endfor %}</div>
+<div class="card"><h3>Case Studies</h3><p class="muted">NFS, NABBC completed; HATHY pending.</p><span class="badge">Working</span><p><a href="{% url 'case_studies' %}">Open Case Studies</a></p></div>
+<div class="card"><h3>Muse AI Signals</h3><p class="muted">Buy Watch / Wait / Avoid from calculated evidence only.</p><span class="badge">Working</span><p><a href="{% url 'ai_signals' %}">Open AI Signals</a></p></div></div>
+{% endblock %}

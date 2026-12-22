@@ -1,0 +1,12 @@
+{% extends "market/base.html" %}{% block title %}News & Events{% endblock %}{% block content %}
+<h1>News & Events Engine</h1><p class="muted">Monetary policy, budget bhashan, AGM, dividend, results, rights and company news. Verified official news only gets full trust; rumour = low trust.</p>
+<h2>Upcoming Events</h2><div class="table-scroll" role="region" aria-label="Data table" tabindex="0">
+<table><tr><th>Date</th><th>Event</th><th>Category</th><th>Stock/Sector</th><th>Impact</th><th>Trust</th><th>Source</th></tr>
+{% for e in upcoming %}<tr><td>{{ e.event_date }}</td><td><strong>{{ e.title }}</strong><div class="muted">{{ e.summary }}</div></td><td>{{ e.get_category_display }}</td><td>{{ e.company.symbol|default:e.sector }}</td><td>{{ e.get_impact_display }}</td><td>{% if e.verified %}<span class="valid">Verified</span>{% else %}<span class="warn">Rumour / unverified</span>{% endif %}</td><td>{% if e.source_url %}<a href="{{ e.source_url }}">{{ e.source_name|default:"Source" }}</a>{% else %}{{ e.source_name }}{% endif %}</td></tr>{% empty %}<tr><td colspan="7">No upcoming event saved yet. Add verified events from Django admin; no fake events are seeded.</td></tr>{% endfor %}</table>
+</div>
+<h2>Recent Events</h2><div class="table-scroll" role="region" aria-label="Data table" tabindex="0">
+<table><tr><th>Date</th><th>Event</th><th>Category</th><th>Impact</th><th>Trust</th></tr>
+{% for e in recent %}<tr><td>{{ e.event_date }}</td><td>{{ e.title }}</td><td>{{ e.get_category_display }}</td><td>{{ e.get_impact_display }}</td><td>{{ e.verified|yesno:"Verified,Unverified" }}</td></tr>{% empty %}<tr><td colspan="5">No recent event saved yet.</td></tr>{% endfor %}</table>
+</div>
+<div class="card"><h3>Decision rules</h3><p>Positive news + genuine accumulation + breakout = stronger signal.<br>Positive news + fake volume/distribution = trap warning.<br>Big uncertain event coming = wait or reduce position size.</p></div>
+{% endblock %}

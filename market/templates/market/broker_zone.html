@@ -1,0 +1,16 @@
+{% extends "market/base.html" %}{% block title %}Broker Zone{% endblock %}{% block content %}
+<h1>Broker Zone — Accumulation / Distribution</h1>
+<p class="muted">Broker flow = all clients through that broker, not broker holding %. Raw net flow must be checked against suspicious bulk/pair/cross contracts before trusting it.</p>
+<p>Window: {% for d in "5,10,20,30"|make_list %}{% endfor %}<a href="?days=5">5D</a> · <a href="?days=10">10D</a> · <a href="?days=20">20D</a> · <a href="?days=30">30D</a></p>
+<p>Requested {{ days }} days · Available summary days: {{ flow.days_available }} · Latest: {{ flow.latest_date|default:"No broker summary data" }}</p>
+{% if not contract_data_available %}<div class="card"><h3>Fake-flow contract filter</h3><p class="warn">Contract-level floorsheet import pending.</p><p class="muted">The pure filter module is ready and tested, but this database stores daily broker summaries only. Adjusted genuine flow will appear after contract import; it is not invented here.</p></div>{% endif %}
+<h2>Top Net Buyers — {{ days }} days</h2><div class="table-scroll" role="region" aria-label="Data table" tabindex="0">
+<table><tr><th>Broker</th><th>Buy</th><th>Sell</th><th>Net</th><th>Persistence</th><th>Rotation</th></tr>
+{% for x in flow.buyers %}<tr><td>{{ x.broker_code }} {{ x.broker_name }}</td><td>{{ x.buy_quantity }}</td><td>{{ x.sell_quantity }}</td><td class="valid">+{{ x.net_quantity }}</td><td>{{ x.positive_days }}/{{ flow.days_available }} days ({{ x.persistence }}%)</td><td>{{ x.rotation }}</td></tr>{% empty %}<tr><td colspan="6">No broker summary data available.</td></tr>{% endfor %}</table>
+</div>
+<h2>Top Net Sellers — {{ days }} days</h2><div class="table-scroll" role="region" aria-label="Data table" tabindex="0">
+<table><tr><th>Broker</th><th>Buy</th><th>Sell</th><th>Net</th><th>Negative days</th><th>Rotation</th></tr>
+{% for x in flow.sellers %}<tr><td>{{ x.broker_code }} {{ x.broker_name }}</td><td>{{ x.buy_quantity }}</td><td>{{ x.sell_quantity }}</td><td class="invalid">{{ x.net_quantity }}</td><td>{{ x.negative_days }}/{{ flow.days_available }}</td><td>{{ x.rotation }}</td></tr>{% empty %}<tr><td colspan="6">No broker summary data available.</td></tr>{% endfor %}</table>
+</div>
+<h2>Window Summary</h2><div class="grid">{% for days_key, w in windows.items %}<div class="card"><h3>{{ days_key }} days</h3><p class="muted">Available: {{ w.days_available }} · Latest: {{ w.latest_date|default:"-" }}</p><p>Top buyer: {% if w.buyers %}{{ w.buyers.0.broker_code }} +{{ w.buyers.0.net_quantity }}{% else %}-{% endif %}<br>Top seller: {% if w.sellers %}{{ w.sellers.0.broker_code }} {{ w.sellers.0.net_quantity }}{% else %}-{% endif %}</p></div>{% endfor %}</div>
+{% endblock %}

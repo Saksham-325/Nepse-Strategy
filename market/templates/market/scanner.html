@@ -1,71 +1,16 @@
-<!DOCTYPE html>
-<html lang="en">
-<head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Scanner - Nepse Strategy Lab</title>
-    <style>
-        body {
-            margin: 0;
-            font-family: Arial, sans-serif;
-            background: #0f172a;
-            color: #e5e7eb;
-        }
-        .container {
-            max-width: 1400px;
-            margin: 0 auto;
-            padding: 24px 16px 48px;
-        }
-        a { color: #4ade80; text-decoration: none; font-weight: bold; }
-        h1 { margin-bottom: 6px; }
-        h2 { margin-top: 36px; }
-        .muted { color: #94a3b8; }
-        table {
-            width: 100%;
-            border-collapse: collapse;
-            background: #111827;
-            border-radius: 14px;
-            overflow: hidden;
-            margin-top: 14px;
-        }
-        th, td {
-            padding: 11px 12px;
-            text-align: left;
-            border-bottom: 1px solid #1f2937;
-            vertical-align: top;
-        }
-        th { color: #93c5fd; background: #172554; }
-        .score {
-            display: inline-block;
-            min-width: 42px;
-            text-align: center;
-            padding: 4px 8px;
-            border-radius: 999px;
-            background: #14532d;
-            color: #bbf7d0;
-            font-weight: bold;
-        }
-        .reasons {
-            color: #cbd5e1;
-            font-size: 14px;
-            line-height: 1.45;
-        }
-        .plan {
-            font-size: 14px;
-            line-height: 1.5;
-            min-width: 190px;
-        }
-        .valid { color: #4ade80; font-weight: bold; }
-        .invalid { color: #f87171; font-weight: bold; }
-        @media (max-width: 850px) {
-            .hide-mobile { display: none; }
-        }
-    </style>
-</head>
-<body>
-<div class="container">
-    <a href="{% url 'home' %}">← Back to all stocks</a>
+{% extends "market/base.html" %}
+{% block title %}SuperTrend Scanner | NEPSE{% endblock %}
+{% block content %}
+<a href="{% url 'home' %}">← Back to all stocks</a>
     <p><a href="{% url 'predictions' %}">📒 Open Prediction Paper Portfolio</a></p>
+    <p><a href="{% url 'portfolio' %}">💼 Open My Portfolio — WACC</a></p>
+    <p>
+    <a href="{% url 'dashboard' %}">🏠 Dashboard</a> |
+    <a href="{% url 'broker_zone' %}">🏦 Broker Zone</a> |
+    <a href="{% url 'events' %}">📰 News & Events</a> |
+    <a href="{% url 'ai_signals' %}">🤖 Muse AI Signals</a> |
+    <a href="{% url 'future_boom' %}">🚀 Future Boom Candidates</a>
+</p>
 
     <h1>SuperTrend Scanner</h1>
     <p class="muted">
@@ -81,6 +26,7 @@
     Top 3 stays empty — no-trade day is also a decision.
     Do not chase above buy range.
 </p>
+<div class="table-scroll" role="region" aria-label="Data table" tabindex="0">
 <table>
     <thead>
         <tr>
@@ -118,7 +64,7 @@
                 Units (Rs.1 lakh, 1% risk):
                 {{ item.trade_plan.units }}
             </td>
-            <td class="reasons">{{ item.reasons|join:" · " }}</td>
+            <td class="reasons">{{ item.reasons|join:" · " }}{% if item.ai %}<div><strong>Muse AI: {{ item.ai.label }}</strong> ({{ item.ai.confidence }} confidence)</div>{% for w in item.ai.warnings %}<div class="invalid">{{ w }}</div>{% endfor %}{% endif %}</td>
         </tr>
         {% empty %}
         <tr>
@@ -130,6 +76,7 @@
         {% endfor %}
     </tbody>
 </table>
+</div>
 
     <h2>🚀 Alex IPO Strategy — New IPOs up to 1 Year</h2>
     <p class="muted">
@@ -137,7 +84,8 @@
         Buy Signal stocks first, then Waiting stocks.
         Cycles 1-5 are shown; earlier cycles get higher priority.
     </p>
-    <table>
+    <div class="table-scroll" role="region" aria-label="Data table" tabindex="0">
+<table>
         <thead>
             <tr>
                 <th>Score</th><th>Symbol</th><th>Stage</th>
@@ -196,13 +144,15 @@
             {% endfor %}
         </tbody>
     </table>
+</div>
 
     <h2>Fresh Green Flips — Last 2 Trading Days</h2>
     <p class="muted">
         These match your main rule: SuperTrend just turned green,
         stock has not already run too much.
     </p>
-    <table>
+    <div class="table-scroll" role="region" aria-label="Data table" tabindex="0">
+<table>
         <thead>
             <tr>
                 <th>Score</th><th>Symbol</th><th>Close</th>
@@ -278,13 +228,15 @@
             {% endfor %}
         </tbody>
     </table>
+</div>
 
     <h2>💤 Sleeping Stocks — Long Consolidation</h2>
     <p class="muted">
         Long base, tight range, volume dry-up, ATR/Bollinger squeeze.
         Breakout and Waking Up stages need volume confirmation.
     </p>
-    <table>
+    <div class="table-scroll" role="region" aria-label="Data table" tabindex="0">
+<table>
         <thead>
             <tr>
                 <th>Sleep Score</th><th>Symbol</th><th>Stage</th>
@@ -349,9 +301,11 @@
             {% endfor %}
         </tbody>
     </table>
+</div>
 
     <h2>Top Green SuperTrend Stocks</h2>
-    <table>
+    <div class="table-scroll" role="region" aria-label="Data table" tabindex="0">
+<table>
         <thead>
             <tr>
                 <th>Score</th><th>Symbol</th><th>Close</th>
@@ -404,12 +358,11 @@
             {% endfor %}
         </tbody>
     </table>
+</div>
 
     <p class="muted">
         Trade plan is not a profit guarantee. Do not chase above buy range.
         Final decision needs pattern, support/resistance, broker, sector,
         market condition and risk check.
     </p>
-</div>
-</body>
-</html>
+{% endblock %}

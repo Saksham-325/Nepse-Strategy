@@ -1,0 +1,7 @@
+{% extends "market/base.html" %}{% block title %}Muse AI Signals{% endblock %}{% block content %}
+<h1>Muse AI Signals</h1><p class="muted">Django calculates evidence; Muse layer explains Buy Watch / Wait / Avoid from that evidence only. No invented numbers, no guaranteed profit. Scanned {{ total_scanned }} stocks.</p>
+<div class="table-scroll" role="region" aria-label="Data table" tabindex="0">
+<table><tr><th>Symbol</th><th>Score</th><th>Close</th><th>AI Decision</th><th>Trade Plan</th><th>Reasons / Warnings</th></tr>
+{% for item in signals %}<tr><td><a href="{% url 'stock_detail' item.company.symbol %}">{{ item.company.symbol }}</a><div class="muted">{{ item.company.name }}</div></td><td><span class="score">{{ item.score }}</span></td><td>Rs. {{ item.close|floatformat:2 }}</td><td><strong>{{ item.ai.label }}</strong><div class="muted">{{ item.ai.confidence }} confidence</div></td><td>Buy {{ item.trade_plan.buy_low|floatformat:1 }}–{{ item.trade_plan.buy_high|floatformat:1 }}<br>Stop {{ item.trade_plan.stop_loss|floatformat:1 }} · T1 {{ item.trade_plan.target_1|floatformat:1 }} · T2 {{ item.trade_plan.target_2|floatformat:1 }}<br>RR {{ item.trade_plan.rr_1|floatformat:2 }}</td><td class="muted">{{ item.ai.reasons|join:" · " }}{% for w in item.ai.warnings %}<div class="warn">{{ w }}</div>{% endfor %}<div>{{ item.ai.invalidation }}</div></td></tr>{% empty %}<tr><td colspan="6">No valid-plan signal today. No-trade day — protect capital.</td></tr>{% endfor %}</table>
+</div>
+{% endblock %}
