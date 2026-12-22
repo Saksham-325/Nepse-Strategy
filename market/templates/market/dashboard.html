@@ -1,7 +1,7 @@
 {% extends "market/base.html" %}{% block content %}
 <section class="hero"><h1>Understand the Market. Detect Opportunities. Trade with Discipline.</h1>
-<p class="muted">Latest candle date: {{ latest_date|default:"No data yet" }} · Active companies: {{ total_companies }} · Python calculates evidence, Muse AI explains it. No invented data.</p>
-<p><a href="{% url 'scanner' %}">Open Scanner →</a> &nbsp; <a href="{% url 'ai_signals' %}">Muse AI Signals →</a></p>
+<p class="muted">Latest candle date: {{ latest_date|default:"No data yet" }} · Active companies: {{ total_companies }} ·</p>
+<p><a href="{% url 'scanner' %}">Open Scanner →</a> &nbsp; <a href="{% url 'ai_signals' %}">AI Signals →</a></p>
 <p class="muted">Every card below is clickable — click anywhere on a card to open its page.</p></section>
 
 <h2>Broker Zone</h2><div class="grid">
