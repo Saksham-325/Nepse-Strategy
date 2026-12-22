@@ -27,3 +27,12 @@ Open http://127.0.0.1:8000/
 - BO-to-BO transfer check needs verified broker-holding change data.
 - Sector rotation, fundamentals, dividends, mutual funds and market depth need verified free data sources.
 - Backtest + paper trade 4–6 weeks before real-money trust. Top 3 may stay empty on no-trade days.
+
+## Dashboard cards fix
+
+Every dashboard card is now a whole-card clickable link. Dedicated pages:
+`/fake-flow/`, `/bo-to-bo/`, `/broker-heatmap/`, `/ipo-strategy/`,
+`/breakout-scanner/`, `/sector-fundamentals/`, `/dividends-mutual-funds/`.
+Pages use stored scanner/broker/event data where available and clearly label
+contract-level, holding-change, sector/fundamental and dividend/mutual-fund
+data that still needs a verified import. No such data is invented.

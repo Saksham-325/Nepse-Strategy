@@ -6,7 +6,11 @@ from django.http import JsonResponse
 from django.shortcuts import get_object_or_404, redirect, render
 
 from .ai_decision import decide
-from .broker import load_broker_windows, load_multi_day_broker_flow
+from .broker import (
+    load_broker_analysis,
+    load_broker_windows,
+    load_multi_day_broker_flow,
+)
 from .indicators import ema, rsi, supertrend
 from .models import (
     Company,
@@ -527,4 +531,128 @@ def ai_signals(request):
             break
     return render(request, "market/ai_signals.html", {
         "signals": shortlist, "total_scanned": len(results),
+    })
+
+
+def _latest_broker_concentration(limit=20):
+    """Latest-day broker concentration per company from stored summaries."""
+    analysis = load_broker_analysis()
+    if not analysis:
+        return None, []
+    companies = {
+        c.id: c
+        for c in Company.objects.filter(id__in=analysis.keys())
+    }
+    rows = []
+    latest_date = None
+    for company_id, data in analysis.items():
+        company = companies.get(company_id)
+        if not company:
+            continue
+        latest_date = data.get("date") or latest_date
+        rows.append({"company": company, **data})
+    rows.sort(key=lambda r: r["top_buyer_share"], reverse=True)
+    return latest_date, rows[:limit]
+
+
+def fake_flow(request):
+    latest_date, concentration = _latest_broker_concentration()
+    return render(request, "market/fake_flow.html", {
+        "latest_date": latest_date,
+        "concentration": concentration,
+        "contract_data_available": False,
+    })
+
+
+def bo_to_bo(request):
+    latest_date, concentration = _latest_broker_concentration()
+    return render(request, "market/bo_to_bo.html", {
+        "latest_date": latest_date,
+        "concentration": concentration,
+        "holding_data_available": False,
+    })
+
+
+def broker_heatmap(request):
+    flow = load_multi_day_broker_flow(days=30, limit=100)
+    rows = sorted(
+        flow["buyers"] + flow["sellers"],
+        key=lambda x: abs(x["net_quantity"]),
+        reverse=True,
+    )[:40]
+    max_abs = max((abs(r["net_quantity"]) for r in rows), default=0)
+    for row in rows:
+        row["heat_percent"] = (
+            round(abs(row["net_quantity"]) / max_abs * 100)
+            if max_abs else 0
+        )
+        row["entry_exit"] = row["rotation"]
+    return render(request, "market/broker_heatmap.html", {
+        "flow": flow, "rows": rows,
+    })
+
+
+def ipo_strategy(request):
+    stocks = scan_ipo_stocks()
+    return render(request, "market/ipo_strategy.html", {
+        "stocks": stocks, "total": len(stocks),
+    })
+
+
+def breakout_scanner(request):
+    results = scan_stocks()
+    breakouts, sideways, unusual = [], [], []
+    for item in results:
+        action = item.get("price_action") or {}
+        sleeping = item.get("sleeping") or {}
+        if action.get("breakout_20") or action.get("breakout_60") \
+                or sleeping.get("stage") == "Breakout":
+            breakouts.append(item)
+        if sleeping.get("stage") in ("Sleeping", "Waking Up") \
+                or "sideways" in (action.get("structure") or ""):
+            sideways.append(item)
+        if (item.get("volume_ratio") or 0) >= 2:
+            unusual.append(item)
+    unusual.sort(key=lambda i: i["volume_ratio"], reverse=True)
+    return render(request, "market/breakout_scanner.html", {
+        "breakouts": breakouts[:30],
+        "sideways": sideways[:30],
+        "unusual": unusual[:30],
+        "total_scanned": len(results),
+    })
+
+
+def sector_fundamentals(request):
+    rows = (
+        Company.objects.filter(is_active=True)
+        .values("sector")
+        .annotate(total=Count("id"))
+        .order_by("-total")
+    )
+    sectors = [
+        {"sector": r["sector"] or "(blank — not imported yet)",
+         "total": r["total"]}
+        for r in rows
+    ]
+    blank = sum(r["total"] for r in rows if not r["sector"])
+    return render(request, "market/sector_fundamentals.html", {
+        "sectors": sectors,
+        "blank_count": blank,
+        "total_companies": Company.objects.filter(is_active=True).count(),
+        "fundamental_data_available": False,
+    })
+
+
+def dividends_mutual_funds(request):
+    today = date.today()
+    dividend_events = (
+        MarketEvent.objects.select_related("company")
+        .filter(category__in=("dividend", "agm", "rights"))
+        .order_by("-event_date")[:50]
+    )
+    return render(request, "market/dividends_mutual_funds.html", {
+        "events": dividend_events,
+        "today": today,
+        "dividend_data_available": False,
+        "mutual_fund_data_available": False,
     })

@@ -1,0 +1,15 @@
+{% extends "market/base.html" %}{% block title %}Fake-Flow Filter{% endblock %}{% block content %}
+<h1>🕵️ Fake-Flow Filter</h1>
+<p class="muted">Alex rule: do not trust broker summary alone. Check individual floorsheet contracts. Many small/medium contracts from many seller brokers = genuine-looking. Most quantity in one/few very large contracts from one broker to another = <strong>suspicious bulk / pair transfer — verify</strong>, never proven fake without evidence.</p>
+<div class="grid">
+<div class="card"><h3>How it calculates</h3><p class="muted">Contract buckets ≤50, 51–100, 101–500, 501–1,000, 1,001–2,000, 2,001–5,000, &gt;5,000 kitta. It also checks largest contract, top buyer→seller pair, same-broker cross (buyer = seller), round quantities and counterparty diversity.</p></div>
+<div class="card"><h3>Three numbers</h3><p class="muted"><strong>Raw net flow</strong> · <strong>Suspicious bulk flow</strong> · <strong>Adjusted genuine net flow</strong> (bulk &gt;2,000 contracts counted at 0.25 weight, with excluding-bulk comparison).</p></div>
+<div class="card"><h3>Status</h3>{% if contract_data_available %}<span class="badge">Contract data available</span>{% else %}<span class="badge data">Contract import pending</span><p class="warn">Your database stores daily broker summaries only, so adjusted genuine flow cannot be calculated yet and is not invented here.</p><p class="muted">Next step: import contract-level floorsheet aggregates (per stock/broker/day: bucket nets, largest contract, top pair, cross quantity), then this page will show raw vs adjusted flow.</p>{% endif %}</div>
+</div>
+<h2>Latest Broker Concentration Evidence — {{ latest_date|default:"no broker summary data" }}</h2>
+<p class="muted">This is real evidence available today from stored summaries: stocks where one broker's net buying is a large share of total buying. High concentration is a reason to verify contracts, not proof of fake flow.</p>
+<table><tr><th>Symbol</th><th>Top Net Buyer</th><th>Net</th><th>Share of Buying</th><th>Top 3 Buyers</th><th>Top Net Seller</th><th>Net Buyers / Sellers</th></tr>
+{% for r in concentration %}<tr><td><a href="{% url 'stock_detail' r.company.symbol %}">{{ r.company.symbol }}</a><div class="muted">{{ r.company.name }}</div></td><td>{{ r.top_buyer_code }} {{ r.top_buyer_name }}</td><td class="valid">+{{ r.top_buyer_net }}</td><td>{% if r.top_buyer_share >= 20 %}<span class="warn">{{ r.top_buyer_share|floatformat:1 }}% — verify contracts</span>{% else %}{{ r.top_buyer_share|floatformat:1 }}%{% endif %}</td><td>{{ r.top3_buyer_share|floatformat:1 }}%</td><td>{{ r.top_seller_code }} {{ r.top_seller_name }}<div class="invalid">{{ r.top_seller_net }}</div></td><td>{{ r.net_buyer_count }} / {{ r.net_seller_count }}</td></tr>
+{% empty %}<tr><td colspan="7">No broker summary data yet. Run daily update after market close first.</td></tr>{% endfor %}</table>
+<p><a href="{% url 'broker_zone' %}">← Broker Zone</a> · <a href="{% url 'broker_heatmap' %}">Broker HeatMap →</a></p>
+{% endblock %}

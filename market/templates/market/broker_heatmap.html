@@ -1,0 +1,14 @@
+{% extends "market/base.html" %}{% block title %}Broker HeatMap{% endblock %}{% block content %}
+<h1>🔥 Broker HeatMap / Entry-Exit</h1>
+<p class="muted">Last {{ flow.days_available }} available broker-summary days (requested 30) · Latest: {{ flow.latest_date|default:"no data" }}. Flow = all clients through that broker, not broker holding %. Green heat = net buying, red heat = net selling.</p>
+<table><tr><th>Broker</th><th>Heat</th><th>Net (kitta)</th><th>Buy</th><th>Sell</th><th>Persistence</th><th>Entry / Exit Rotation</th></tr>
+{% for r in rows %}<tr><td><strong>{{ r.broker_code }}</strong> {{ r.broker_name }}</td>
+<td><div class="heatbar{% if r.net_quantity < 0 %} sell{% endif %}"><i style="width:{{ r.heat_percent }}%"></i></div></td>
+<td class="{% if r.net_quantity > 0 %}valid{% else %}invalid{% endif %}">{% if r.net_quantity > 0 %}+{% endif %}{{ r.net_quantity }}</td>
+<td>{{ r.buy_quantity }}</td><td>{{ r.sell_quantity }}</td>
+<td>{{ r.positive_days }} buy days / {{ r.negative_days }} sell days<div class="muted">{{ r.persistence }}% positive</div></td>
+<td>{{ r.entry_exit }}</td></tr>
+{% empty %}<tr><td colspan="7">No broker summary data yet. Run daily update after market close first.</td></tr>{% endfor %}</table>
+<p class="muted">Entry = rotation into persistent net buying. Exit warning = earlier accumulation rotating into distribution, especially when price is extended. Verify bulk contracts in Fake-Flow before trusting raw flow.</p>
+<p><a href="{% url 'broker_zone' %}">← Broker Zone</a> · <a href="{% url 'fake_flow' %}">Fake-Flow Filter →</a></p>
+{% endblock %}

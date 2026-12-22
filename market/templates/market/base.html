@@ -1,36 +1,27 @@
-{% load static %}
-<!DOCTYPE html>
-<html lang="en">
-<head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1">
-    <title>{% block title %}NEPSE Intelligence Pro{% endblock %}</title>
-    <link rel="stylesheet" href="{% static 'market/site.css' %}">
-    {% block extra_head %}{% endblock %}
-</head>
-<body>
-    <a class="skip-link" href="#main">Skip to content</a>
-    <header class="topbar">
-        <nav class="nav" aria-label="Main navigation">
-            <a class="brand" href="{% url 'dashboard' %}">NEPSE <span>Intelligence Pro</span></a>
-            <button class="nav-toggle" type="button" aria-expanded="false" aria-controls="nav-links" hidden>Menu</button>
-            <div class="navlinks" id="nav-links">
-                <a href="{% url 'dashboard' %}">Dashboard</a>
-                <a href="{% url 'scanner' %}">Scanner</a>
-                <a href="{% url 'broker_zone' %}">Broker Zone</a>
-                <a href="{% url 'future_boom' %}">Future Boom</a>
-                <a href="{% url 'ai_signals' %}">Muse AI Signals</a>
-                <a href="{% url 'events' %}">News &amp; Events</a>
-                <a href="{% url 'case_studies' %}">Case Studies</a>
-                <a href="{% url 'predictions' %}">Predictions</a>
-                <a href="{% url 'portfolio' %}">Portfolio WACC</a>
-                <a href="{% url 'home' %}">All Stocks</a>
-            </div>
-        </nav>
-    </header>
-    <main class="container" id="main">{% block content %}{% endblock %}</main>
-    <footer class="container muted">After-close analysis only. No profit is guaranteed. Backtest + paper trade before real money.</footer>
-    <script src="{% static 'market/site.js' %}" defer></script>
-    {% block extra_scripts %}{% endblock %}
-</body>
-</html>
+<!DOCTYPE html><html lang="en"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{% block title %}NEPSE Intelligence Pro{% endblock %}</title>
+<style>
+:root{--bg:#08111f;--panel:#101c30;--panel2:#0d1728;--text:#e5eefc;--muted:#94a3b8;--green:#22c55e;--blue:#38bdf8;--amber:#f59e0b;--red:#f87171;--border:#1e3a5f}
+*{box-sizing:border-box}body{margin:0;font-family:Inter,Arial,sans-serif;background:radial-gradient(circle at top left,#12315e 0,#08111f 42%);color:var(--text)}
+a{color:#4ade80;text-decoration:none;font-weight:700}a:hover{text-decoration:underline}
+.topbar{position:sticky;top:0;z-index:10;background:rgba(8,17,31,.94);border-bottom:1px solid var(--border);backdrop-filter:blur(8px)}
+.nav{max-width:1400px;margin:auto;padding:14px 18px;display:flex;gap:18px;align-items:center;flex-wrap:wrap}.brand{font-size:22px;color:white}.brand span{color:var(--green)}
+.navlinks{display:flex;gap:14px;flex-wrap:wrap}.navlinks a{color:#cbd5e1;font-size:14px}
+.container{max-width:1400px;margin:auto;padding:28px 18px 56px}.muted{color:var(--muted)}.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:16px}
+.card{background:linear-gradient(160deg,var(--panel),var(--panel2));border:1px solid var(--border);border-radius:18px;padding:20px;box-shadow:0 12px 30px rgba(0,0,0,.25)}
+.card h3{margin:0 0 8px}
+a.card-link{display:block;color:var(--text);font-weight:400;cursor:pointer;transition:transform .15s ease,border-color .15s ease,box-shadow .15s ease}
+a.card-link:hover{text-decoration:none;transform:translateY(-3px);border-color:var(--green);box-shadow:0 16px 36px rgba(34,197,94,.18)}
+a.card-link:focus-visible{outline:3px solid var(--blue);outline-offset:3px}
+.card-link .open{color:#4ade80;font-weight:800;margin-top:12px}
+.heatbar{height:10px;border-radius:999px;background:#1f2f47;overflow:hidden;min-width:90px}.heatbar i{display:block;height:100%;background:var(--green)}.heatbar.sell i{background:var(--red)}.badge{display:inline-block;padding:3px 9px;border-radius:999px;background:#14532d;color:#bbf7d0;font-size:12px;font-weight:800}.badge.planned{background:#713f12;color:#fde68a}.badge.data{background:#1e3a8a;color:#bfdbfe}
+table{width:100%;border-collapse:collapse;background:var(--panel2);border-radius:14px;overflow:hidden;margin:14px 0 28px}th,td{padding:11px 12px;border-bottom:1px solid #1f2f47;text-align:left;vertical-align:top}th{color:#93c5fd;background:#172554}
+.score{display:inline-block;min-width:42px;text-align:center;padding:4px 8px;border-radius:999px;background:#14532d;color:#bbf7d0;font-weight:800}.valid{color:var(--green);font-weight:800}.invalid{color:var(--red);font-weight:800}.warn{color:var(--amber);font-weight:700}
+.hero{padding:28px;border-radius:24px;background:linear-gradient(135deg,#0f2b52,#071426);border:1px solid var(--border);margin-bottom:22px}.hero h1{font-size:40px;margin:0 0 8px}
+@media(max-width:700px){.hero h1{font-size:30px}.hide-mobile{display:none}}
+</style>{% block extra_head %}{% endblock %}</head><body>
+<header class="topbar"><nav class="nav"><a class="brand" href="{% url 'dashboard' %}">NEPSE <span>Intelligence Pro</span></a>
+<div class="navlinks"><a href="{% url 'dashboard' %}">Dashboard</a><a href="{% url 'scanner' %}">Scanner</a><a href="{% url 'broker_zone' %}">Broker Zone</a><a href="{% url 'fake_flow' %}">Fake-Flow</a><a href="{% url 'ipo_strategy' %}">IPO Strategy</a><a href="{% url 'breakout_scanner' %}">Breakout</a><a href="{% url 'future_boom' %}">Future Boom</a><a href="{% url 'ai_signals' %}">Muse AI Signals</a><a href="{% url 'events' %}">News & Events</a><a href="{% url 'case_studies' %}">Case Studies</a><a href="{% url 'predictions' %}">Predictions</a><a href="{% url 'portfolio' %}">Portfolio WACC</a><a href="{% url 'home' %}">All Stocks</a></div></nav></header>
+<main class="container">{% block content %}{% endblock %}</main>
+<footer class="container muted">After-close analysis only. No profit is guaranteed. Backtest + paper trade before real money.</footer>
+</body></html>

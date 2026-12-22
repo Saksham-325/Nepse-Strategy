@@ -13,6 +13,13 @@ urlpatterns = [
     path("case-studies/", views.case_studies, name="case_studies"),
     path("future-boom/", views.future_boom, name="future_boom"),
     path("ai-signals/", views.ai_signals, name="ai_signals"),
+    path("fake-flow/", views.fake_flow, name="fake_flow"),
+    path("bo-to-bo/", views.bo_to_bo, name="bo_to_bo"),
+    path("broker-heatmap/", views.broker_heatmap, name="broker_heatmap"),
+    path("ipo-strategy/", views.ipo_strategy, name="ipo_strategy"),
+    path("breakout-scanner/", views.breakout_scanner, name="breakout_scanner"),
+    path("sector-fundamentals/", views.sector_fundamentals, name="sector_fundamentals"),
+    path("dividends-mutual-funds/", views.dividends_mutual_funds, name="dividends_mutual_funds"),
     path("predictions/", views.predictions, name="predictions"),
     path("portfolio/", views.portfolio, name="portfolio"),
 ]

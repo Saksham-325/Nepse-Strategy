@@ -1,0 +1,14 @@
+{% extends "market/base.html" %}{% block title %}Dividends / Mutual Funds{% endblock %}{% block content %}
+<h1>💰 Dividends / Mutual Funds</h1>
+<div class="grid">
+<div class="card"><h3>Dividends status</h3>{% if dividend_data_available %}<span class="badge">Available</span>{% else %}<span class="badge data">Verified source needed</span>
+<p class="muted">Dividend history/pipeline is not imported yet, so no dividend percentage is shown or invented. Events saved in News &amp; Events with dividend, AGM or rights category appear below.</p>{% endif %}</div>
+<div class="card"><h3>Mutual funds status</h3>{% if mutual_fund_data_available %}<span class="badge">Available</span>{% else %}<span class="badge data">Verified source needed</span>
+<p class="muted">Mutual-fund holdings and unlock dates need a verified holdings source with disclosure date. They will be added only with source and date labels.</p>{% endif %}</div>
+</div>
+<h2>Saved Dividend / AGM / Rights Events</h2>
+<table><tr><th>Date</th><th>Event</th><th>Company</th><th>Category</th><th>Verified</th><th>Source</th></tr>
+{% for e in events %}<tr><td>{{ e.event_date }}</td><td>{{ e.title }}{% if e.summary %}<div class="muted">{{ e.summary }}</div>{% endif %}</td><td>{% if e.company %}<a href="{% url 'stock_detail' e.company.symbol %}">{{ e.company.symbol }}</a>{% else %}-{% endif %}</td><td>{{ e.get_category_display }}</td><td>{% if e.verified %}<span class="valid">Verified</span>{% else %}<span class="warn">Not verified</span>{% endif %}</td><td>{% if e.source_url %}<a href="{{ e.source_url }}">{{ e.source_name|default:"Source" }}</a>{% else %}{{ e.source_name|default:"-" }}{% endif %}</td></tr>
+{% empty %}<tr><td colspan="6">No dividend/AGM/rights event saved yet. Add verified events from Django admin → Market events.</td></tr>{% endfor %}</table>
+<p><a href="{% url 'events' %}">← News &amp; Events</a></p>
+{% endblock %}

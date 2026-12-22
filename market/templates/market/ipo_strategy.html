@@ -1,0 +1,14 @@
+{% extends "market/base.html" %}{% block title %}IPO Cycle Strategy{% endblock %}{% block content %}
+<h1>🌱 Alex IPO Cycle Strategy</h1>
+<p class="muted">New IPOs up to about 1 year. IPO first rises, then falls; buy signal = SuperTrend 10:2 green flip after the fall, cycles 1–5, Buy Signal first and earlier cycle first. Backtest lesson: fixed small target lost; volume + fall + RSI filters and red-flip exit with safety stop worked better. Paper trade first.</p>
+<p>{{ total }} IPO stocks found in current data.</p>
+<table><tr><th>Symbol</th><th>Stage</th><th>Score</th><th>Close</th><th>Cycle</th><th>Age</th><th>Fall from Peak</th><th>Volume</th><th>RSI</th><th>Trade Plan</th><th>Reasons</th></tr>
+{% for item in stocks %}<tr><td><a href="{% url 'stock_detail' item.company.symbol %}">{{ item.company.symbol }}</a><div class="muted">{{ item.company.name }}</div></td>
+<td>{{ item.ipo.stage }}</td><td><span class="score">{{ item.score }}</span></td><td>Rs. {{ item.close|floatformat:2 }}</td>
+<td>{{ item.ipo.cycle_number }} / 5</td><td>{{ item.ipo.trading_age }} days</td><td>{{ item.ipo.drawdown_percent|floatformat:1 }}%</td>
+<td>{{ item.volume_ratio|floatformat:1 }}x</td><td>{{ item.rsi|floatformat:1 }}</td>
+<td>{% if item.trade_plan.valid %}<span class="valid">Valid Plan</span><br>Buy {{ item.trade_plan.buy_low|floatformat:1 }}–{{ item.trade_plan.buy_high|floatformat:1 }}<br>Stop {{ item.trade_plan.stop_loss|floatformat:1 }} · T1 {{ item.trade_plan.target_1|floatformat:1 }} · T2 {{ item.trade_plan.target_2|floatformat:1 }}<br>RR {{ item.trade_plan.rr_1|floatformat:2 }}{% else %}<span class="invalid">No Trade</span><div class="muted">{{ item.trade_plan.invalid_reasons|join:" · " }}</div>{% endif %}</td>
+<td class="muted">{{ item.reasons|join:" · " }}</td></tr>
+{% empty %}<tr><td colspan="11">No new IPO found in current data.</td></tr>{% endfor %}</table>
+<p><a href="{% url 'scanner' %}">← Scanner / Top 3</a></p>
+{% endblock %}

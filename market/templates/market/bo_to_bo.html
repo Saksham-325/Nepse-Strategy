@@ -1,0 +1,15 @@
+{% extends "market/base.html" %}{% block title %}BO-to-BO Transfer Check{% endblock %}{% block content %}
+<h1>🔁 BO-to-BO Transfer Check</h1>
+<p class="muted">Rule from the reel you sent: if a broker's holding jumps by a very large quantity in a few days, but live-market buying shows only small quantity, it may be an off-market BO-to-BO transfer — not live-market accumulation.</p>
+<div class="card"><h3>Formula</h3><p><strong>Holding increase − live-market net buying = unexplained quantity</strong></p>
+<p class="muted">If unexplained quantity is very large, label: <span class="warn">“Possible off-market transfer — verify”</span>. Never “smart-money accumulation” and never proven manipulation.</p></div>
+<div class="card"><h3>Status</h3>{% if holding_data_available %}<span class="badge">Holding data available</span>{% else %}<span class="badge planned">Needs holding-change data</span>
+<p class="warn">NEPSE floorsheet summaries show live-market broker flow only. They do not show broker holding snapshots, so this check cannot flag transfers yet.</p>
+<p class="muted">Next step: find and verify a broker-holding snapshot/change source, store daily snapshots, then compare holding change against live-market net flow below.</p>{% endif %}</div>
+<h2>Live-Market Side Available Today — {{ latest_date|default:"no broker summary data" }}</h2>
+<p class="muted">Largest latest-day net-buyer concentration from stored summaries. This is only one side of the formula; without holding change, no transfer conclusion is made.</p>
+<table><tr><th>Symbol</th><th>Top Net Buyer</th><th>Live Net Buying</th><th>Share of Buying</th><th>Top Net Seller</th></tr>
+{% for r in concentration %}<tr><td><a href="{% url 'stock_detail' r.company.symbol %}">{{ r.company.symbol }}</a></td><td>{{ r.top_buyer_code }} {{ r.top_buyer_name }}</td><td class="valid">+{{ r.top_buyer_net }}</td><td>{{ r.top_buyer_share|floatformat:1 }}%</td><td>{{ r.top_seller_code }} {{ r.top_seller_name }} <span class="invalid">{{ r.top_seller_net }}</span></td></tr>
+{% empty %}<tr><td colspan="5">No broker summary data yet. Run daily update after market close first.</td></tr>{% endfor %}</table>
+<p><a href="{% url 'fake_flow' %}">← Fake-Flow Filter</a> · <a href="{% url 'broker_zone' %}">Broker Zone →</a></p>
+{% endblock %}

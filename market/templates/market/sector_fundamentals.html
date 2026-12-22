@@ -1,0 +1,11 @@
+{% extends "market/base.html" %}{% block title %}Sector Rotation / Fundamentals{% endblock %}{% block content %}
+<h1>🧭 Sector Rotation / Fundamentals</h1>
+{% if blank_count %}<div class="card"><h3>Sector data status</h3><p class="warn">{{ blank_count }} of {{ total_companies }} active companies have blank sector in your database.</p>
+<p class="muted">Sector rotation and relative strength cannot be calculated honestly until sector mapping and sector indices are imported from a verified source. Nothing is guessed here.</p></div>{% endif %}
+<h2>Sector Coverage in Database</h2>
+<table><tr><th>Sector</th><th>Companies</th></tr>
+{% for r in sectors %}<tr><td>{{ r.sector }}</td><td>{{ r.total }}</td></tr>{% empty %}<tr><td colspan="2">No companies imported yet.</td></tr>{% endfor %}</table>
+<div class="card"><h3>Fundamentals status</h3>{% if fundamental_data_available %}<span class="badge">Available</span>{% else %}<span class="badge data">Data needed</span>
+<p class="muted">EPS, P/E, book value, ROE, NPL, profit growth and reserves are not imported yet. Next step: verified quarterly-report import with source date and missing-data labels, analysed separately by sector — banks, hydropower, insurance and microfinance must not use identical valuation rules.</p>{% endif %}</div>
+<p><a href="{% url 'home' %}">← All Stocks</a> · <a href="{% url 'events' %}">News &amp; Events →</a></p>
+{% endblock %}

@@ -1,3 +1,5 @@
+from unittest.mock import patch
+
 from django.test import SimpleTestCase, TestCase
 from django.urls import reverse
 
@@ -54,3 +56,38 @@ class PageTests(TestCase):
         for name in ("dashboard", "broker_zone", "events", "case_studies"):
             response = self.client.get(reverse(name))
             self.assertEqual(response.status_code, 200, name)
+
+
+class DashboardCardPageTests(TestCase):
+    def test_dashboard_cards_are_whole_card_links(self):
+        response = self.client.get(reverse("dashboard"))
+        self.assertEqual(response.status_code, 200)
+        for name in (
+            "broker_zone", "fake_flow", "bo_to_bo", "broker_heatmap",
+            "scanner", "future_boom", "ipo_strategy", "breakout_scanner",
+            "home", "sector_fundamentals", "dividends_mutual_funds",
+            "events", "case_studies", "ai_signals", "portfolio",
+        ):
+            self.assertContains(
+                response, f'class="card card-link" href="{reverse(name)}"'
+            )
+
+    def test_data_pages_render_on_empty_database(self):
+        for name in (
+            "fake_flow", "bo_to_bo", "broker_heatmap",
+            "sector_fundamentals", "dividends_mutual_funds",
+        ):
+            response = self.client.get(reverse(name))
+            self.assertEqual(response.status_code, 200, name)
+
+    @patch("market.views.scan_ipo_stocks", return_value=[])
+    def test_ipo_page_renders(self, _mock):
+        response = self.client.get(reverse("ipo_strategy"))
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, "No new IPO found")
+
+    @patch("market.views.scan_stocks", return_value=[])
+    def test_breakout_page_renders(self, _mock):
+        response = self.client.get(reverse("breakout_scanner"))
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, "No breakout found")

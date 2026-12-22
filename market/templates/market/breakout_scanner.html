@@ -1,0 +1,18 @@
+{% extends "market/base.html" %}{% block title %}Breakout Scanner{% endblock %}{% block content %}
+<h1>📈 Breakout / Sideways / Unusual Volume</h1>
+<p class="muted">{{ total_scanned }} liquid stocks scanned after close. Breakout needs close above resistance + volume + structure confirmation; intraday crossing alone is not confirmation. Do not chase above buy range.</p>
+<h2>Breakouts</h2>
+<table><tr><th>Symbol</th><th>Score</th><th>Close</th><th>Volume</th><th>Structure</th><th>Sleeping Stage</th><th>Trade Plan</th><th>Reasons</th></tr>
+{% for item in breakouts %}<tr><td><a href="{% url 'stock_detail' item.company.symbol %}">{{ item.company.symbol }}</a><div class="muted">{{ item.company.name }}</div></td><td><span class="score">{{ item.score }}</span></td><td>Rs. {{ item.close|floatformat:2 }}</td><td>{{ item.volume_ratio|floatformat:1 }}x</td><td>{{ item.price_action.structure }}</td><td>{{ item.sleeping.stage|default:"-" }}</td>
+<td>{% if item.trade_plan.valid %}<span class="valid">Valid</span> Buy {{ item.trade_plan.buy_low|floatformat:1 }}–{{ item.trade_plan.buy_high|floatformat:1 }}<br>Stop {{ item.trade_plan.stop_loss|floatformat:1 }} · T1 {{ item.trade_plan.target_1|floatformat:1 }}{% else %}<span class="invalid">No Trade</span><div class="muted">{{ item.trade_plan.invalid_reasons|join:" · " }}</div>{% endif %}</td>
+<td class="muted">{{ item.reasons|join:" · " }}</td></tr>{% empty %}<tr><td colspan="8">No breakout found today.</td></tr>{% endfor %}</table>
+<h2>Sideways / Sleeping Bases</h2>
+<table><tr><th>Symbol</th><th>Stage</th><th>Base Score</th><th>Close</th><th>Volume</th><th>Reasons</th></tr>
+{% for item in sideways %}<tr><td><a href="{% url 'stock_detail' item.company.symbol %}">{{ item.company.symbol }}</a></td><td>{{ item.sleeping.stage|default:"Sideways structure" }}</td><td>{% if item.sleeping %}<span class="score">{{ item.sleeping.score }}</span>{% else %}-{% endif %}</td><td>Rs. {{ item.close|floatformat:2 }}</td><td>{{ item.volume_ratio|floatformat:1 }}x</td><td class="muted">{{ item.reasons|join:" · " }}</td></tr>
+{% empty %}<tr><td colspan="6">No sideways/sleeping base found today.</td></tr>{% endfor %}</table>
+<h2>Unusual Volume (≥ 2× normal)</h2>
+<table><tr><th>Symbol</th><th>Volume Ratio</th><th>Score</th><th>Close</th><th>RSI</th><th>Reasons</th></tr>
+{% for item in unusual %}<tr><td><a href="{% url 'stock_detail' item.company.symbol %}">{{ item.company.symbol }}</a></td><td class="warn">{{ item.volume_ratio|floatformat:1 }}x</td><td><span class="score">{{ item.score }}</span></td><td>Rs. {{ item.close|floatformat:2 }}</td><td>{{ item.rsi|floatformat:1 }}</td><td class="muted">{{ item.reasons|join:" · " }}</td></tr>
+{% empty %}<tr><td colspan="6">No unusual-volume stock found today.</td></tr>{% endfor %}</table>
+<p><a href="{% url 'future_boom' %}">Future Boom Candidates →</a> · <a href="{% url 'scanner' %}">Scanner →</a></p>
+{% endblock %}
