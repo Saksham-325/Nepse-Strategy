@@ -1,4 +1,4 @@
-from datetime import date
+from datetime import date, datetime
 from decimal import Decimal
 
 from django.db.models import Count, Max, OuterRef, Subquery
@@ -11,6 +11,13 @@ from .broker import (
     load_broker_windows,
     load_multi_day_broker_flow,
 )
+from .broker_agent import broker_agent_analysis
+from .broker_zone import (
+    WINDOWS,
+    stock_broker_analysis,
+    stored_broker_day_count,
+    top_accumulation_stocks,
+)
 from .indicators import ema, rsi, supertrend
 from .models import (
     Company,
@@ -21,6 +28,7 @@ from .models import (
     Prediction,
 )
 from .scanner import scan_ipo_stocks, scan_stocks
+from .strategy_signals import strategy_analysis
 
 
 def home(request):
@@ -62,14 +70,23 @@ def home(request):
 def stock_detail(request, symbol):
     company = get_object_or_404(Company, symbol=symbol.upper())
     latest = company.prices.order_by("-date").first()
-
+    prices = list(company.prices.order_by("date"))
+    candles = [
+        {
+            "date": price.date, "open": float(price.open),
+            "high": float(price.high), "low": float(price.low),
+            "close": float(price.close), "volume": price.volume,
+        }
+        for price in prices
+    ]
     return render(
         request,
         "market/stock.html",
         {
             "company": company,
             "latest": latest,
-            "candle_count": company.prices.count(),
+            "candle_count": len(prices),
+            "strategy": strategy_analysis(candles),
         },
     )
 
@@ -188,6 +205,7 @@ def candles_api(request, symbol):
                 "rsi14": line_points(rsi_values),
                 "supertrend": supertrend_points,
             },
+            "strategy": strategy_analysis(all_candles),
         }
     )
 
@@ -482,17 +500,62 @@ def dashboard(request):
 
 def broker_zone(request):
     try:
-        days = int(request.GET.get("days", 20))
+        days = int(request.GET.get("days", 30))
     except ValueError:
-        days = 20
-    if days not in (5, 10, 20, 30):
-        days = 20
-    flow = load_multi_day_broker_flow(days=days, limit=20)
-    windows = load_broker_windows()
+        days = 30
+    if days not in WINDOWS:
+        days = 30
+    symbol = (request.GET.get("symbol") or request.GET.get("q") or "").strip().upper()
+    broker_q = (request.GET.get("broker_q") or "").strip()
+    tab = request.GET.get("tab") or "net_holders"
+    if tab not in ("net_holders", "buyers", "sellers"):
+        tab = "net_holders"
+    def _parse_date(value):
+        try:
+            return datetime.strptime(value, "%Y-%m-%d").date() if value else None
+        except ValueError:
+            return None
+    date_from = _parse_date(request.GET.get("from") or "")
+    date_to = _parse_date(request.GET.get("to") or "")
+    if date_from and date_to and date_from > date_to:
+        date_from, date_to = date_to, date_from
+    companies = Company.objects.filter(is_active=True).order_by("symbol")
+    selected = None
+    analysis = None
+    agent = None
+    not_found = ""
+    if symbol:
+        selected = companies.filter(symbol__iexact=symbol).first()
+        if selected is None:
+            selected = companies.filter(symbol__icontains=symbol).first()
+        if selected is None:
+            not_found = symbol
+        else:
+            analysis = stock_broker_analysis(selected, days=days, start_date=date_from, end_date=date_to)
+            agent = broker_agent_analysis(selected, selected_days=days)
+            if broker_q:
+                q = broker_q.lower()
+                analysis["filtered_brokers"] = [
+                    b for b in analysis["all_brokers"]
+                    if q in str(b["broker_code"]).lower() or q in b["broker_name"].lower()
+                ]
+            else:
+                analysis["filtered_brokers"] = analysis["all_brokers"][:20]
+    # Ranking/market-wide totals stay capped at 30D for performance; the
+    # selected stock agent always calculates every 1-300D window.
+    ranking_days = min(days, 30)
+    ranking = top_accumulation_stocks(days=ranking_days, limit=15)
+    flow = load_multi_day_broker_flow(days=ranking_days, limit=10)
     return render(request, "market/broker_zone.html", {
-        "days": days, "flow": flow, "windows": windows,
-        "contract_data_available": False,
+        "days": days, "windows": WINDOWS, "symbol": symbol,
+        "companies": companies, "selected": selected, "analysis": analysis,
+        "agent": agent, "not_found": not_found, "ranking": ranking,
+        "ranking_days": ranking_days, "flow": flow,
+        "stored_broker_days": stored_broker_day_count(),
+        "broker_q": broker_q, "tab": tab,
+        "date_from": date_from, "date_to": date_to,
     })
+
 
 
 def events(request):
@@ -602,6 +665,7 @@ def ipo_strategy(request):
 def breakout_scanner(request):
     results = scan_stocks()
     breakouts, sideways, unusual = [], [], []
+    support_buy, volume_watch = [], []
     for item in results:
         action = item.get("price_action") or {}
         sleeping = item.get("sleeping") or {}
@@ -613,11 +677,20 @@ def breakout_scanner(request):
             sideways.append(item)
         if (item.get("volume_ratio") or 0) >= 2:
             unusual.append(item)
+        strategy = item.get("strategy") or {}
+        base = strategy.get("consolidation") or {}
+        vol = strategy.get("volume") or {}
+        if base.get("support_buy_watch"):
+            support_buy.append(item)
+        if vol.get("is_dry_up") or vol.get("is_climax") or base.get("confirmed_breakout"):
+            volume_watch.append(item)
     unusual.sort(key=lambda i: i["volume_ratio"], reverse=True)
     return render(request, "market/breakout_scanner.html", {
         "breakouts": breakouts[:30],
         "sideways": sideways[:30],
         "unusual": unusual[:30],
+        "support_buy": support_buy[:30],
+        "volume_watch": volume_watch[:30],
         "total_scanned": len(results),
     })
 

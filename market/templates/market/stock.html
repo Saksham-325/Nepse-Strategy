@@ -61,10 +61,35 @@
             <input type="checkbox" id="toggle-volume" checked>
             Volume
         </label>
+        <label>
+            <input type="checkbox" id="toggle-fibonacci">
+            Fibonacci Retracement
+        </label>
     </div>
 
     <p id="status">Loading chart...</p>
     <div id="chart"></div>
+<section class="stat" style="margin-top:18px;">
+        <h2>Strategy Signals (after-close, descriptive)</h2>
+        {% if strategy.fibonacci %}
+        <p><strong>Fibonacci:</strong> {{ strategy.fibonacci.direction }} swing
+        Rs. {{ strategy.fibonacci.swing_low|floatformat:2 }}–{{ strategy.fibonacci.swing_high|floatformat:2 }};
+        nearest {{ strategy.fibonacci.nearest_level.percent|floatformat:1 }}% at
+        Rs. {{ strategy.fibonacci.nearest_level.price|floatformat:2 }}
+        {% if strategy.fibonacci.in_golden_pocket %}· <strong>50–61.8% golden pocket</strong>{% endif %}
+        · invalidation Rs. {{ strategy.fibonacci.invalidation|floatformat:2 }}</p>
+        <p class="muted">{% for level in strategy.fibonacci.levels %}{{ level.percent|floatformat:1 }}%: {{ level.price|floatformat:2 }}{% if not forloop.last %} · {% endif %}{% endfor %}</p>
+        {% endif %}
+        {% if strategy.volume %}<p><strong>Volume:</strong> {{ strategy.volume.volume_ratio|floatformat:2 }}x 20-day average;
+        dry-up ratio {{ strategy.volume.dry_up_ratio|floatformat:2 }}x;
+        10-day up/down volume {{ strategy.volume.up_down_volume_ratio_10d|floatformat:2 }}x.
+        {{ strategy.volume.labels|join:" · " }}</p>{% endif %}
+        {% if strategy.consolidation %}<p><strong>Consolidation:</strong>
+        60-day Rs. {{ strategy.consolidation.support_60|floatformat:2 }}–{{ strategy.consolidation.resistance_60|floatformat:2 }}
+        ({{ strategy.consolidation.width_60_percent|floatformat:1 }}% wide).
+        {{ strategy.consolidation.labels|join:" · " }}</p>{% endif %}
+        <p class="muted">Signals need trend, support/resistance, broker-flow and trade-plan confluence. No profit is guaranteed.</p>
+    </section>
 {% endblock %}
 {% block extra_scripts %}
 <script>
@@ -160,6 +185,25 @@
     bindToggle("toggle-ema200", ema200Series);
     bindToggle("toggle-volume", volumeSeries);
 
+    let fibonacciLines = [];
+    let latestFibonacci = null;
+    function drawFibonacci() {
+        fibonacciLines.forEach(function (line) { candleSeries.removePriceLine(line); });
+        fibonacciLines = [];
+        if (!document.getElementById("toggle-fibonacci").checked || !latestFibonacci) return;
+        latestFibonacci.levels.forEach(function (level) {
+            fibonacciLines.push(candleSeries.createPriceLine({
+                price: level.price,
+                color: level.ratio === 0.5 || level.ratio === 0.618 ? "#f59e0b" : "#94a3b8",
+                lineWidth: 1,
+                lineStyle: LightweightCharts.LineStyle.Dashed,
+                axisLabelVisible: true,
+                title: "Fib " + level.percent.toFixed(1) + "%",
+            }));
+        });
+    }
+    document.getElementById("toggle-fibonacci").addEventListener("change", drawFibonacci);
+
     function setTimeframe(timeframe) {
         currentTimeframe = timeframe;
 
@@ -215,6 +259,8 @@
             })
         );
 
+        latestFibonacci = data.strategy && data.strategy.fibonacci;
+        drawFibonacci();
         chart.timeScale().fitContent();
         statusElement.textContent =
             `Showing ${candles.length} ${currentTimeframe} candles for ${symbol}`;

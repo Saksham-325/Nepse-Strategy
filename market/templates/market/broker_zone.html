@@ -1,16 +1,738 @@
-{% extends "market/base.html" %}{% block title %}Broker Zone{% endblock %}{% block content %}
-<h1>Broker Zone — Accumulation / Distribution</h1>
-<p class="muted">Broker flow = all clients through that broker, not broker holding %. Raw net flow must be checked against suspicious bulk/pair/cross contracts before trusting it.</p>
-<p>Window: {% for d in "5,10,20,30"|make_list %}{% endfor %}<a href="?days=5">5D</a> · <a href="?days=10">10D</a> · <a href="?days=20">20D</a> · <a href="?days=30">30D</a></p>
-<p>Requested {{ days }} days · Available summary days: {{ flow.days_available }} · Latest: {{ flow.latest_date|default:"No broker summary data" }}</p>
-{% if not contract_data_available %}<div class="card"><h3>Fake-flow contract filter</h3><p class="warn">Contract-level floorsheet import pending.</p><p class="muted">The pure filter module is ready and tested, but this database stores daily broker summaries only. Adjusted genuine flow will appear after contract import; it is not invented here.</p></div>{% endif %}
-<h2>Top Net Buyers — {{ days }} days</h2><div class="table-scroll" role="region" aria-label="Data table" tabindex="0">
-<table><tr><th>Broker</th><th>Buy</th><th>Sell</th><th>Net</th><th>Persistence</th><th>Rotation</th></tr>
-{% for x in flow.buyers %}<tr><td>{{ x.broker_code }} {{ x.broker_name }}</td><td>{{ x.buy_quantity }}</td><td>{{ x.sell_quantity }}</td><td class="valid">+{{ x.net_quantity }}</td><td>{{ x.positive_days }}/{{ flow.days_available }} days ({{ x.persistence }}%)</td><td>{{ x.rotation }}</td></tr>{% empty %}<tr><td colspan="6">No broker summary data available.</td></tr>{% endfor %}</table>
+{% extends "market/base.html" %}{% load humanize %}
+{% block title %}Broker Zone{% if selected %} — {{ selected.symbol }}{% endif %}{% endblock %}
+
+{% block extra_head %}
+<style>
+.bz-hero{padding:30px;border-radius:24px;background:linear-gradient(135deg,#0f2b52,#071426);border:1px solid var(--border);margin-bottom:22px}
+.bz-eyebrow{color:var(--blue);font-size:12px;font-weight:800;letter-spacing:.14em;text-transform:uppercase;margin:0 0 8px}
+.bz-hero h1{font-size:40px;margin:0 0 10px;line-height:1.1}
+.bz-lead{color:#cbd5e1;max-width:920px;margin:0 0 20px;line-height:1.6}
+.bz-lead strong{color:var(--text)}
+.bz-search{display:flex;gap:10px;flex-wrap:wrap;align-items:stretch;margin-bottom:16px}
+.bz-search input{flex:1 1 320px;min-width:0;padding:14px 16px;border-radius:12px;border:1px solid var(--border);background:var(--panel2);color:var(--text);font-size:16px;font-weight:700;text-transform:uppercase}
+.bz-search input::placeholder{color:var(--muted);font-weight:400;text-transform:none}
+.bz-search input:focus-visible,.bz-search button:focus-visible,.bz-pill:focus-visible{outline:3px solid var(--blue);outline-offset:2px}
+.bz-search button{padding:14px 24px;border-radius:12px;border:1px solid var(--green);background:#14532d;color:#dcfce7;font-size:15px;font-weight:800;cursor:pointer}
+.bz-search button:hover{background:#166534}
+.bz-controls{display:flex;gap:18px;flex-wrap:wrap;align-items:center;justify-content:space-between}
+.bz-pills{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+.bz-pills .bz-label{color:var(--muted);font-size:13px;font-weight:700;margin-right:2px}
+.bz-pill{display:inline-block;padding:7px 16px;border-radius:999px;border:1px solid var(--border);background:var(--panel2);color:#cbd5e1;font-size:14px}
+.bz-pill:hover{text-decoration:none;border-color:var(--blue)}
+.bz-pill.active{background:#14532d;border-color:var(--green);color:#dcfce7}
+.bz-coverage{color:var(--muted);font-size:13px;line-height:1.6}
+.bz-coverage strong{color:var(--text)}
+.bz-alert{border:1px solid var(--amber);background:rgba(245,158,11,.10);border-radius:16px;padding:16px 20px;margin-bottom:22px;line-height:1.6}
+.bz-alert strong{color:var(--amber)}
+.bz-section{margin:34px 0 14px}
+.bz-section h2{margin:0 0 6px;font-size:26px}
+.bz-section p{margin:0;color:var(--muted);line-height:1.6;max-width:980px}
+.bz-stock-head{display:flex;gap:14px;flex-wrap:wrap;align-items:baseline;justify-content:space-between;margin:30px 0 14px}
+.bz-stock-head h2{margin:0;font-size:32px}
+.bz-stock-head .bz-name{color:var(--muted);font-size:16px;font-weight:400}
+.bz-stock-head .bz-close{color:var(--muted);font-size:14px}
+.bz-stock-head .bz-close strong{color:var(--text);font-size:20px}
+.bz-verdict{border:1px solid var(--border);border-left:6px solid var(--blue);border-radius:18px;background:linear-gradient(160deg,var(--panel),var(--panel2));padding:22px;margin-bottom:18px}
+.bz-verdict.positive{border-left-color:var(--green)}
+.bz-verdict.negative{border-left-color:var(--red)}
+.bz-verdict.warning{border-left-color:var(--amber)}
+.bz-verdict h3{margin:0 0 8px;font-size:24px}
+.bz-verdict.positive h3{color:var(--green)}
+.bz-verdict.negative h3{color:var(--red)}
+.bz-verdict.warning h3{color:var(--amber)}
+.bz-verdict p{margin:0 0 16px;color:#cbd5e1;line-height:1.65;max-width:980px}
+.bz-conc{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:16px}
+.bz-conc .bz-conc-label{display:flex;justify-content:space-between;gap:10px;color:var(--muted);font-size:13px;font-weight:700;margin-bottom:6px}
+.bz-conc .bz-conc-label strong{color:var(--text)}
+.bz-bar{height:10px;border-radius:999px;background:#1f2f47;overflow:hidden}
+.bz-bar i{display:block;height:100%;background:var(--green);border-radius:999px}
+.bz-bar.sell i{background:var(--red)}
+.bz-bar.volume i{background:var(--blue)}
+.bz-kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:14px;margin-bottom:18px}
+.bz-kpi{background:linear-gradient(160deg,var(--panel),var(--panel2));border:1px solid var(--border);border-radius:16px;padding:16px 18px}
+.bz-kpi .bz-kpi-label{color:var(--muted);font-size:12px;font-weight:800;letter-spacing:.08em;text-transform:uppercase;margin:0 0 8px}
+.bz-kpi .bz-kpi-value{font-size:26px;font-weight:800;line-height:1.15;margin:0 0 6px;font-variant-numeric:tabular-nums}
+.bz-kpi .bz-kpi-sub{color:var(--muted);font-size:13px;line-height:1.55;margin:0}
+.bz-cols{display:grid;grid-template-columns:repeat(auto-fit,minmax(340px,1fr));gap:16px;margin-bottom:18px;align-items:start}
+.bz-panel{background:linear-gradient(160deg,var(--panel),var(--panel2));border:1px solid var(--border);border-radius:18px;padding:20px;box-shadow:0 12px 30px rgba(0,0,0,.25)}
+.bz-panel h3{margin:0 0 6px;font-size:19px}
+.bz-panel .bz-sub{color:var(--muted);font-size:13px;line-height:1.6;margin:0 0 14px}
+.bz-big{font-size:30px;font-weight:800;margin:4px 0;font-variant-numeric:tabular-nums}
+.bz-broker-id{font-size:17px;font-weight:800}
+.bz-broker-id .bz-broker-name{color:var(--muted);font-size:14px;font-weight:400}
+.bz-facts{display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:10px 16px;margin:14px 0 0}
+.bz-facts div{border-top:1px solid #1f2f47;padding-top:8px}
+.bz-facts dt{color:var(--muted);font-size:12px;font-weight:700;text-transform:uppercase;letter-spacing:.05em;margin:0 0 3px}
+.bz-facts dd{margin:0;font-weight:700;font-variant-numeric:tabular-nums;line-height:1.45}
+.bz-facts dd .bz-note{display:block;color:var(--muted);font-weight:400;font-size:12px}
+.bz-needed{border-style:dashed}
+.bz-needed .bz-needed-tag{display:inline-block;padding:3px 10px;border-radius:999px;background:#713f12;color:#fde68a;font-size:12px;font-weight:800;margin-bottom:10px}
+.bz-panel ul{margin:0;padding-left:20px;color:#cbd5e1;line-height:1.7}
+.bz-table-wrap{overflow-x:auto;margin:0 0 18px;border-radius:14px;-webkit-overflow-scrolling:touch}
+.bz-table-wrap table{margin:0;min-width:560px;font-size:14px}.bz-cols .bz-table-wrap table{min-width:0;width:100%}.bz-cols .bz-table-wrap th,.bz-cols .bz-table-wrap td{padding:9px 8px}.bz-cols .bz-broker-cell span{max-width:150px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.bz-table-wrap td,.bz-table-wrap th{font-variant-numeric:tabular-nums;white-space:nowrap}
+.bz-table-wrap td.bz-wrap-cell{white-space:normal;min-width:180px}
+.bz-broker-cell{font-weight:800}
+.bz-broker-cell span{display:block;color:var(--muted);font-weight:400;font-size:12px;white-space:normal}
+.bz-vol-cell{min-width:170px}
+.bz-vol-cell .bz-bar{margin-top:6px}
+.bz-badge{display:inline-block;padding:3px 10px;border-radius:999px;background:#1e3a8a;color:#bfdbfe;font-size:12px;font-weight:800;white-space:nowrap}
+.bz-badge.positive{background:#14532d;color:#bbf7d0}
+.bz-badge.negative{background:#7f1d1d;color:#fecaca}
+.bz-badge.warning{background:#713f12;color:#fde68a}
+.bz-method li{margin-bottom:6px}
+.bz-method strong{color:var(--text)}
+.bz-details{border:1px solid var(--border);border-radius:18px;background:var(--panel2);padding:6px 22px 14px;margin-top:34px}
+.bz-details summary{cursor:pointer;font-size:20px;font-weight:800;padding:16px 0 8px}
+.bz-details summary:focus-visible{outline:3px solid var(--blue);outline-offset:3px}
+.bz-disclaimer{color:var(--muted);font-size:13px;line-height:1.65;margin-top:26px;max-width:980px}
+.bz-agent{border:2px solid var(--blue);border-radius:22px;background:linear-gradient(150deg,#10294d,#071426);padding:24px;margin-bottom:20px;box-shadow:0 18px 40px rgba(0,0,0,.35)}
+.bz-agent.positive{border-color:var(--green)}.bz-agent.negative{border-color:var(--red)}.bz-agent.warning{border-color:var(--amber)}
+.bz-agent-top{display:flex;gap:16px;flex-wrap:wrap;justify-content:space-between;align-items:flex-start}
+.bz-agent h3{font-size:30px;margin:0 0 6px}.bz-agent .bz-action{font-size:22px;font-weight:900;margin:0 0 8px}
+.bz-agent.positive .bz-action{color:var(--green)}.bz-agent.negative .bz-action{color:var(--red)}.bz-agent.warning .bz-action{color:var(--amber)}
+.bz-score{font-size:42px;font-weight:900;line-height:1;text-align:right}.bz-score span{display:block;font-size:12px;color:var(--muted);text-transform:uppercase;letter-spacing:.08em;margin-top:6px}
+.bz-agent-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:16px;margin-top:18px}
+.bz-agent-box{background:rgba(7,20,38,.55);border:1px solid var(--border);border-radius:16px;padding:16px}
+.bz-agent-box h4{margin:0 0 10px;font-size:16px}.bz-agent-box ul{margin:0;padding-left:19px;line-height:1.65;color:#dbeafe}
+.bz-plan-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:10px;margin-top:14px}
+.bz-plan-grid div{background:rgba(7,20,38,.55);border:1px solid var(--border);border-radius:12px;padding:12px}
+.bz-plan-grid dt{color:var(--muted);font-size:11px;font-weight:800;text-transform:uppercase;letter-spacing:.06em}.bz-plan-grid dd{margin:4px 0 0;font-weight:900;font-size:18px}
+.bz-next{margin:16px 0 0;padding:14px 16px;border-radius:12px;background:#14532d;color:#dcfce7;font-weight:800;line-height:1.6}
+.bz-agent.negative .bz-next{background:#7f1d1d;color:#fee2e2}.bz-agent.warning .bz-next{background:#713f12;color:#fef3c7}
+
+.bz-sticky{position:sticky;top:64px;z-index:9;display:flex;gap:12px;flex-wrap:wrap;align-items:center;justify-content:space-between;border:2px solid var(--blue);border-radius:16px;background:rgba(7,20,38,.96);padding:12px 18px;margin:0 0 18px;box-shadow:0 14px 34px rgba(0,0,0,.45)}
+.bz-sticky.positive{border-color:var(--green)}.bz-sticky.negative{border-color:var(--red)}.bz-sticky.warning{border-color:var(--amber)}
+.bz-sticky .bz-sticky-main{font-size:19px;font-weight:900}
+.bz-sticky .bz-sticky-sub{color:var(--muted);font-size:13px;font-weight:600}
+.bz-plain{margin:12px 0 0;padding:12px 16px;border-radius:12px;background:rgba(56,189,248,.12);border:1px solid var(--blue);line-height:1.65;font-weight:700}
+.bz-needed-compact{padding:16px 20px}
+.bz-needed-compact ul{font-size:13px}
+@media(max-width:900px){.bz-cols{grid-template-columns:1fr}.bz-sticky{top:56px}.bz-agent h3{font-size:24px}.bz-score{font-size:32px;text-align:left}}
+@media(max-width:700px){.bz-hero{padding:22px}.bz-hero h1{font-size:30px}.bz-stock-head h2{font-size:26px}.bz-kpi .bz-kpi-value{font-size:22px}}
+
+.bz-ba{background:rgba(7,20,38,.55);border:1px solid var(--border);border-radius:20px;padding:22px;margin:20px 0}
+.bz-ba-head{display:flex;flex-wrap:wrap;gap:14px;justify-content:space-between;align-items:flex-end}
+.bz-ba-price{font-size:34px;font-weight:900}.bz-ba-totals{display:flex;gap:22px;flex-wrap:wrap}
+.bz-ba-totals b{display:block;font-size:20px}.bz-ba-totals span{font-size:12px;text-transform:uppercase;opacity:.75}
+.bz-tabs{display:flex;gap:8px;flex-wrap:wrap;margin:16px 0}
+.bz-tab{border:1px solid var(--border);background:transparent;color:inherit;border-radius:999px;padding:8px 16px;cursor:pointer;font-weight:700}
+.bz-tab.active{background:var(--blue);color:#fff}
+.bz-chart-row{display:grid;grid-template-columns:150px 1fr 110px;gap:12px;align-items:center;margin:7px 0}
+.bz-chart-track{background:rgba(255,255,255,.08);border-radius:8px;height:22px;overflow:hidden}
+.bz-chart-fill{height:100%;background:linear-gradient(90deg,#22c55e,#38bdf8);border-radius:8px}
+.bz-chart-fill.sell{background:linear-gradient(90deg,#f97316,#ef4444)}
+.bz-cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(290px,1fr));gap:14px;margin-top:16px}
+.bz-card{border:1px solid var(--border);border-radius:16px;padding:16px;background:rgba(255,255,255,.03)}
+.bz-bsbar{display:flex;height:12px;border-radius:99px;overflow:hidden;margin:10px 0}
+.bz-bsbar i{display:block}.bz-bsbar .buy{background:#22c55e}.bz-bsbar .sell{background:#ef4444}
+.bz-card dl{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin:10px 0 0}.bz-card dt{font-size:11px;text-transform:uppercase;opacity:.7}.bz-card dd{margin:0;font-weight:700}
+@media(max-width:700px){.bz-chart-row{grid-template-columns:95px 1fr 82px}}
+</style>
+{% endblock %}
+
+{% block content %}
+
+<section class="bz-hero">
+  <p class="bz-eyebrow">Broker Zone · AI Agent Decision Layer</p>
+  <h1>Search a stock. Get the broker verdict.</h1>
+  <p class="bz-lead">
+    Type a symbol such as <strong>NABIL</strong>. The agent calculates <strong>1, 2, 5, 7, 10, 20, 30, 50,
+    100, 200 and 300 trading-day</strong> broker-client flow, then tells you whether the stock is
+    <strong>Accumulating, Distributing or Mixed</strong> and what to do next. You do not need to calculate the tables yourself.
+    <strong>Broker client flow is not a holding:</strong> it aggregates every client trading through a
+    broker firm, it is not the broker firm's own shares, and it never identifies a person or institution.
+  </p>
+
+  <form class="bz-search" method="get" action="">
+    <input type="text" name="symbol" list="bz-companies" value="{{ symbol }}"
+           placeholder="Search stock symbol, e.g. NABIL…" autocomplete="off"
+           aria-label="Stock symbol">
+    <datalist id="bz-companies">
+      {% for company in companies %}
+        <option value="{{ company.symbol }}" label="{{ company.name }}{% if company.sector %} · {{ company.sector }}{% endif %}"></option>
+      {% endfor %}
+    </datalist>
+    <input type="hidden" name="days" value="30">
+    <button type="submit">Ask AI Agent</button>
+  </form>
+
+  <div class="bz-controls">
+    <nav class="bz-pills" aria-label="Analysis window">
+      <span class="bz-label">Window</span>
+      {% for window in windows %}
+        <a class="bz-pill{% if days == window %} active{% endif %}" href="?days={{ window }}{% if selected %}&amp;symbol={{ selected.symbol|urlencode }}{% elif symbol %}&amp;symbol={{ symbol|urlencode }}{% endif %}">{{ window }}D</a>
+      {% endfor %}
+    </nav>
+    <p class="bz-coverage">
+      Selected window: <strong>{{ days }} trading days</strong> (default 30D) ·
+      total stored broker history: <strong>{{ stored_broker_days }} trading day{{ stored_broker_days|pluralize }}</strong>
+      
+      {% if stored_broker_days < days %}<br><span class="warn">The {{ days }}D window is capped at {{ stored_broker_days }} stored trading days. Coverage is shown for every window; nothing is invented.</span>{% endif %}
+      {% if not stored_broker_days %}<br><span class="warn">No broker summary data is stored yet, so no flow figures can be shown.</span>{% endif %}
+    </p>
+  </div>
+</section>
+
+{% if not_found %}
+  <div class="bz-alert" role="alert">
+    <strong>“{{ not_found }}” was not found</strong> among active listed companies.
+    Check the symbol spelling, or pick a stock from the accumulation-watch table below.
+  </div>
+{% elif not analysis %}
+  <div class="bz-alert">
+    <strong>Start with one stock:</strong> search a symbol above, or click any stock in the
+    accumulation-watch table below. The full verdict, concentration, float and contract checks
+    appear here for that stock — market-wide broker totals are kept secondary, at the bottom.
+  </div>
+{% endif %}
+
+{% if analysis %}
+  <div class="bz-stock-head">
+    <h2>{{ analysis.company.symbol }}
+      <span class="bz-name">{{ analysis.company.name }}{% if analysis.company.sector %} · {{ analysis.company.sector }}{% endif %}</span>
+    </h2>
+    <p class="bz-close">
+      {% if analysis.latest_close is not None %}Latest close <strong>Rs. {{ analysis.latest_close|floatformat:2 }}</strong>{% if analysis.price_change is not None %} <span class="{% if analysis.price_change > 0 %}valid{% elif analysis.price_change < 0 %}invalid{% endif %}">{% if analysis.price_change > 0 %}+{% endif %}{{ analysis.price_change|floatformat:2 }} ({% if analysis.price_change_percent > 0 %}+{% endif %}{{ analysis.price_change_percent|floatformat:2 }}%)</span>{% endif %}{% if analysis.latest_date %} · Data as of {{ analysis.latest_date|date:"Y-m-d" }}{% endif %}{% else %}No closing price stored for this window{% endif %}
+    </p>
+  </div>
+
+  {% if agent %}
+  <div class="bz-sticky {{ agent.final_tone }}" aria-label="Action summary">
+    <span class="bz-sticky-main">{{ analysis.company.symbol }}: {{ agent.final_label }} — {{ agent.action }}</span>
+    <span class="bz-sticky-sub">Selected window {{ days }}D · total stored history {{ stored_broker_days }} trading days · confidence {{ agent.confidence }} · holder: {{ agent.holder_action }}</span>
+  </div>
+  <section class="bz-agent {{ agent.final_tone }}" aria-label="AI Agent broker decision">
+    <p class="bz-eyebrow">AI Agent Verdict · calculated from stored evidence</p>
+    <div class="bz-agent-top">
+      <div>
+        <h3>{{ analysis.company.symbol }} is {{ agent.final_label }}</h3>
+        <p class="bz-action">Action today: {{ agent.action }}</p>
+        <p style="color:#dbeafe;line-height:1.65;max-width:860px;margin:0">{{ agent.action_today }}</p>
+        <p class="bz-coverage" style="margin-top:10px">Confidence: <strong>{{ agent.confidence }}</strong> ·
+          Window agreement: <strong>{{ agent.agreement_percent|floatformat:1 }}%</strong> ·
+          Stored broker days: <strong>{{ agent.stored_days }}</strong> ·
+          If you already hold: <strong>{{ agent.holder_action }}</strong></p>
+      </div>
+      <div class="bz-score">{{ agent.final_score|floatformat:1 }}<span>Broker score -100 to +100</span></div>
+    </div>
+
+    {% if agent.trade_plan %}
+    <dl class="bz-plan-grid">
+      <div><dt>Entry range</dt><dd>Rs. {{ agent.trade_plan.buy_low|floatformat:2 }}–{{ agent.trade_plan.buy_high|floatformat:2 }}</dd></div>
+      <div><dt>Stop-loss</dt><dd>Rs. {{ agent.trade_plan.stop_loss|floatformat:2 }}</dd></div>
+      <div><dt>Target 1</dt><dd>Rs. {{ agent.trade_plan.target_1|floatformat:2 }}</dd></div>
+      <div><dt>Target 2</dt><dd>Rs. {{ agent.trade_plan.target_2|floatformat:2 }}</dd></div>
+      <div><dt>Risk-reward T1</dt><dd>{{ agent.trade_plan.rr_1|floatformat:2 }}</dd></div>
+      <div><dt>Plan valid?</dt><dd>{% if agent.plan_valid %}Yes{% else %}No — wait{% endif %}</dd></div>
+    </dl>
+    {% endif %}
+
+    <div class="bz-agent-grid">
+      <div class="bz-agent-box"><h4>Why this verdict?</h4><ul>{% for reason in agent.reasons %}<li>{{ reason }}</li>{% endfor %}</ul></div>
+      <div class="bz-agent-box"><h4>Risks / why not blindly enter?</h4><ul>{% for risk in agent.risks %}<li>{{ risk }}</li>{% endfor %}</ul></div>
+      <div class="bz-agent-box"><h4>Trigger &amp; invalidation</h4><ul><li>{{ agent.trigger }}</li><li>{{ agent.invalidation }}</li><li>{{ agent.method }}</li></ul></div>
+    </div>
+    <p class="bz-plain">{{ agent.plain_summary }}</p>
+    <p class="bz-next">{{ agent.next_step }}</p>
+  </section>
+
+  <div class="bz-section">
+    <h2>Multi-window broker analysis</h2>
+    <p>Every requested window is calculated separately. “Net flow” is shown as top-3 buyer net, top-3 seller net and dominance net,
+       because total net across all brokers always cancels to zero. Actual days are capped by stored trading days.</p>
+  </div>
+  <div class="bz-table-wrap">
+    <table>
+      <tr><th>Window</th><th>Days used</th><th>Verdict</th><th>Score</th><th title="Net shares bought by clients of top-3 buying brokers">Top-3 buy net</th><th title="Net shares sold by clients of top-3 selling brokers">Top-3 sell net</th><th title="Buy net minus sell net: positive = buyers dominate">Who dominates</th><th title="Top-3 buy net as % of all traded volume">Buy strength</th><th title="Top-3 sell net as % of all traded volume">Sell strength</th><th title="How often top buyer / top seller stayed on same side">Consistency B/S</th><th title="Net-buyer broker firms vs net-seller firms">Buyers vs sellers</th><th>Price move</th><th>Volume</th></tr>
+      {% for w in agent.windows %}
+      <tr{% if w.requested_days == days %} style="outline:2px solid var(--blue)"{% endif %}>
+        <td><strong>{{ w.requested_days }}D</strong></td>
+        <td>{{ w.actual_days }}d · {{ w.coverage_percent|floatformat:1 }}%{% if w.capped %}<br><span class="warn">capped</span>{% endif %}</td>
+        <td><span class="bz-badge {{ w.tone }}">{{ w.label }}</span></td>
+        <td>{{ w.score|floatformat:1 }}</td>
+        <td class="valid">+{{ w.top3_buy_net|intcomma }}</td>
+        <td class="invalid">{{ w.top3_sell_net|intcomma }}</td>
+        <td>{% if w.dominance_net > 0 %}+{% endif %}{{ w.dominance_net|intcomma }}</td>
+        <td class="valid">{{ w.buy_concentration|floatformat:2 }}%</td>
+        <td class="invalid">{{ w.sell_concentration|floatformat:2 }}%</td>
+        <td>{{ w.buy_persistence|floatformat:0 }}% / {{ w.sell_persistence|floatformat:0 }}%</td>
+        <td>{{ w.net_buyer_count }} vs {{ w.net_seller_count }}</td>
+        <td>{% if w.price_return is not None %}{% if w.price_return > 0 %}+{% endif %}{{ w.price_return|floatformat:2 }}%{% else %}—{% endif %}</td>
+        <td>{{ w.total_volume|intcomma }}<br><span class="muted">avg {{ w.avg_daily_volume|intcomma }}/day</span></td>
+      </tr>
+      {% endfor %}
+    </table>
+  </div>
+  {% endif %}
+
+
+  <section class="bz-ba" aria-label="Broker analysis">
+    <div class="bz-ba-head">
+      <div>
+        <p class="bz-eyebrow">Broker Analysis · {{ analysis.date_from|date:"Y-m-d" }} to {{ analysis.date_to|date:"Y-m-d" }}{% if analysis.custom_range %} (custom range){% else %} ({{ days }}D window){% endif %}</p>
+        <div class="bz-ba-price">{{ analysis.company.symbol }} {% if analysis.latest_close is not None %}Rs. {{ analysis.latest_close|floatformat:2 }}{% endif %}
+          {% if analysis.price_change is not None %}<span class="{% if analysis.price_change > 0 %}valid{% elif analysis.price_change < 0 %}invalid{% endif %}" style="font-size:18px">{% if analysis.price_change > 0 %}+{% endif %}{{ analysis.price_change|floatformat:2 }} ({% if analysis.price_change_percent > 0 %}+{% endif %}{{ analysis.price_change_percent|floatformat:2 }}%)</span>{% endif %}
+        </div>
+        <p class="bz-sub">Net client flow through broker firms — <strong>not broker holding</strong>. “Top Net Holders” means clients of that broker net-bought the most shares in this window.</p>
+      </div>
+      <div class="bz-ba-totals">
+        <div><span>Total amount</span><b>Rs. {{ analysis.total_amount|floatformat:0|intcomma }}</b></div>
+        <div><span>Total quantity</span><b>{{ analysis.total_quantity|intcomma }}</b></div>
+        <div><span>Transactions</span><b>{{ analysis.transactions|intcomma }}</b></div>
+      </div>
+    </div>
+
+    <form method="get" class="bz-search" style="margin-top:14px">
+      <input type="hidden" name="symbol" value="{{ analysis.company.symbol }}">
+      <input type="hidden" name="days" value="{{ days }}">
+      <label>From <input type="date" name="from" value="{{ date_from|date:'Y-m-d' }}"></label>
+      <label>To <input type="date" name="to" value="{{ date_to|date:'Y-m-d' }}"></label>
+      <button type="submit">Apply date range</button>
+      {% if analysis.custom_range %}<a href="?symbol={{ analysis.company.symbol }}&amp;days={{ days }}">Clear range</a>{% endif %}
+    </form>
+
+    <div class="bz-tabs" role="tablist" aria-label="Broker ranking">
+      <button type="button" class="bz-tab{% if tab == 'net_holders' %} active{% endif %}" data-bz-tab="net_holders">Top Net Holders</button>
+      <button type="button" class="bz-tab{% if tab == 'buyers' %} active{% endif %}" data-bz-tab="buyers">Top Buyers</button>
+      <button type="button" class="bz-tab{% if tab == 'sellers' %} active{% endif %}" data-bz-tab="sellers">Top Sellers</button>
+    </div>
+
+    {% for key, items in analysis.broker_tabs.items %}
+    <div data-bz-panel="{{ key }}"{% if key != tab %} hidden{% endif %}>
+      {% for b in items %}
+      <div class="bz-chart-row" title="Broker {{ b.broker_code }} {{ b.broker_name }} — buy {{ b.buy_quantity|intcomma }}, sell {{ b.sell_quantity|intcomma }}, net {% if b.net_quantity > 0 %}+{% endif %}{{ b.net_quantity|intcomma }} ({{ b.net_percent_of_total|floatformat:2 }}% of total quantity)">
+        <span><strong>{{ b.broker_code }}</strong> <span class="muted">{{ b.broker_name|truncatechars:22 }}</span></span>
+        <span class="bz-chart-track"><span class="bz-chart-fill{% if key == 'sellers' %} sell{% endif %}" style="display:block;width:{{ b.chart_bar_percent }}%"></span></span>
+        <strong>{% if key == 'net_holders' and b.chart_value > 0 %}+{% endif %}{{ b.chart_value|intcomma }}</strong>
+      </div>
+      {% empty %}<p class="bz-sub">No broker flow in this window.</p>{% endfor %}
+    </div>
+    {% endfor %}
+
+    <form method="get" class="bz-search" style="margin-top:18px">
+      <input type="hidden" name="symbol" value="{{ analysis.company.symbol }}">
+      <input type="hidden" name="days" value="{{ days }}">
+      {% if date_from %}<input type="hidden" name="from" value="{{ date_from|date:'Y-m-d' }}">{% endif %}
+      {% if date_to %}<input type="hidden" name="to" value="{{ date_to|date:'Y-m-d' }}">{% endif %}
+      <input type="text" name="broker_q" value="{{ broker_q }}" placeholder="Search broker code or name, e.g. 28…" aria-label="Search broker">
+      <button type="submit">Search broker</button>
+    </form>
+
+    <div class="bz-cards">
+      {% for b in analysis.filtered_brokers %}
+      <article class="bz-card">
+        <strong>Broker {{ b.broker_code }}</strong> <span class="muted">{{ b.broker_name }}</span>
+        <div class="bz-bsbar" title="Buy {{ b.buy_share_percent|floatformat:1 }}% vs Sell {{ b.sell_share_percent|floatformat:1 }}% of this broker's gross quantity">
+          <i class="buy" style="width:{{ b.buy_share_percent }}%"></i><i class="sell" style="width:{{ b.sell_share_percent }}%"></i>
+        </div>
+        <p class="bz-sub">Buy {{ b.buy_share_percent|floatformat:1 }}% · Sell {{ b.sell_share_percent|floatformat:1 }}% · Net <strong class="{% if b.net_quantity > 0 %}valid{% elif b.net_quantity < 0 %}invalid{% endif %}">{% if b.net_quantity > 0 %}+{% endif %}{{ b.net_quantity|intcomma }}</strong> ({{ b.net_percent_of_total|floatformat:2 }}% of total quantity)</p>
+        <dl>
+          <div><dt>Buy qty / amount</dt><dd>{{ b.buy_quantity|intcomma }} · Rs. {{ b.buy_amount|floatformat:0|intcomma }}</dd></div>
+          <div><dt>Sell qty / amount</dt><dd>{{ b.sell_quantity|intcomma }} · Rs. {{ b.sell_amount|floatformat:0|intcomma }}</dd></div>
+          <div><dt>Net amount</dt><dd>Rs. {{ b.net_amount|floatformat:0|intcomma }}</dd></div>
+          <div><dt>Matched / cross qty</dt><dd>{% if b.matched_quantity is not None %}{{ b.matched_quantity|intcomma }}{% else %}Unavailable — needs contract data{% endif %}</dd></div>
+          <div><dt>Avg buy / sell price</dt><dd>{% if b.avg_buy_price is not None %}Rs. {{ b.avg_buy_price|floatformat:2 }}{% else %}—{% endif %} / {% if b.avg_sell_price is not None %}Rs. {{ b.avg_sell_price|floatformat:2 }}{% else %}—{% endif %}</dd></div>
+          <div><dt>Net % of buy / sell qty</dt><dd>{{ b.net_percent_of_buy|floatformat:2 }}% / {{ b.net_percent_of_sell|floatformat:2 }}%</dd></div>
+          <div><dt>Buy / sell trades</dt><dd>{{ b.buy_trades|intcomma }} / {{ b.sell_trades|intcomma }}</dd></div>
+          <div><dt>Consistency</dt><dd>Buy {{ b.buy_persistence|floatformat:0 }}% · Sell {{ b.sell_persistence|floatformat:0 }}%</dd></div>
+        </dl>
+      </article>
+      {% empty %}<p class="bz-sub">No broker matches “{{ broker_q }}” in this window.</p>{% endfor %}
+    </div>
+  </section>
+  <script>
+  document.querySelectorAll('[data-bz-tab]').forEach(function(btn){
+    btn.addEventListener('click',function(){
+      document.querySelectorAll('[data-bz-tab]').forEach(function(b){b.classList.toggle('active',b===btn)});
+      document.querySelectorAll('[data-bz-panel]').forEach(function(p){p.hidden=p.dataset.bzPanel!==btn.dataset.bzTab});
+    });
+  });
+  </script>
+
+  <section class="bz-verdict {{ analysis.verdict.tone }}" aria-label="Broker client-flow verdict">
+    <h3>{{ analysis.verdict.label }}</h3>
+    <p>{{ analysis.verdict.explanation }}</p>
+    <div class="bz-conc">
+      <div>
+        <p class="bz-conc-label"><span>Top-3 buyer concentration</span><strong>{{ analysis.verdict.buy_concentration|floatformat:2 }}% of volume</strong></p>
+        <div class="bz-bar"><i style="width:{% if analysis.verdict.buy_concentration > 100 %}100{% else %}{{ analysis.verdict.buy_concentration|floatformat:0 }}{% endif %}%"></i></div>
+      </div>
+      <div>
+        <p class="bz-conc-label"><span>Top-3 seller concentration</span><strong>{{ analysis.verdict.sell_concentration|floatformat:2 }}% of volume</strong></p>
+        <div class="bz-bar sell"><i style="width:{% if analysis.verdict.sell_concentration > 100 %}100{% else %}{{ analysis.verdict.sell_concentration|floatformat:0 }}{% endif %}%"></i></div>
+      </div>
+    </div>
+  </section>
+
+  <section class="bz-kpis" aria-label="Key figures for {{ analysis.company.symbol }}">
+    <div class="bz-kpi">
+      <p class="bz-kpi-label">Traded volume (window)</p>
+      <p class="bz-kpi-value">{{ analysis.total_volume|intcomma }}</p>
+      <p class="bz-kpi-sub">shares in selected {{ days }}D window ({{ analysis.days_available }} trading day{{ analysis.days_available|pluralize }} used; {{ stored_broker_days }} days stored in total)
+        {% if analysis.total_trades %}· {{ analysis.total_trades|intcomma }} buy trades{% if analysis.avg_contract_size is not None %} · avg {{ analysis.avg_contract_size }} shares/trade{% endif %}{% endif %}</p>
+    </div>
+    <div class="bz-kpi">
+      <p class="bz-kpi-label">Price effect</p>
+      {% if analysis.price_return is not None %}
+        <p class="bz-kpi-value {% if analysis.price_return > 0 %}valid{% elif analysis.price_return < 0 %}invalid{% endif %}">{% if analysis.price_return > 0 %}+{% endif %}{{ analysis.price_return|floatformat:2 }}%</p>
+        <p class="bz-kpi-sub">close-to-close across the window{% if analysis.latest_close is not None %} · latest Rs. {{ analysis.latest_close|floatformat:2 }}{% endif %}. Flow that cannot move price is weaker evidence.</p>
+      {% else %}
+        <p class="bz-kpi-value">—</p>
+        <p class="bz-kpi-sub">1-day window ma price move compare garna mildaina. Price effect herna 5D/10D/30D window chhannus — total {{ stored_broker_days }} days history stored chha.</p>
+      {% endif %}
+    </div>
+    <div class="bz-kpi">
+      <p class="bz-kpi-label">Top-3 buy concentration</p>
+      <p class="bz-kpi-value valid">{{ analysis.verdict.buy_concentration|floatformat:2 }}%</p>
+      <p class="bz-kpi-sub">top-3 net buyers absorbed +{{ analysis.top3_buyer_net|intcomma }} shares net — that share of all traded volume.</p>
+    </div>
+    <div class="bz-kpi">
+      <p class="bz-kpi-label">Top-3 sell concentration</p>
+      <p class="bz-kpi-value invalid">{{ analysis.verdict.sell_concentration|floatformat:2 }}%</p>
+      <p class="bz-kpi-sub">top-3 net sellers supplied {{ analysis.top3_seller_net|intcomma }} shares net — that share of all traded volume.</p>
+    </div>
+    <div class="bz-kpi">
+      <p class="bz-kpi-label">Broker breadth</p>
+      <p class="bz-kpi-value">{{ analysis.net_buyer_count }} <span class="muted">vs</span> {{ analysis.net_seller_count }}</p>
+      <p class="bz-kpi-sub">net-buyer vs net-seller broker firms, out of {{ analysis.broker_count }} active in this stock/window.</p>
+    </div>
+    <div class="bz-kpi">
+      <p class="bz-kpi-label">Volume ratio</p>
+      {% if analysis.volume_ratio is not None %}
+        <p class="bz-kpi-value">{{ analysis.volume_ratio|floatformat:2 }}×</p>
+        <p class="bz-kpi-sub">average daily volume in this window vs the prior stored days (up to 20). Above 1× = busier than usual.</p>
+      {% else %}
+        <p class="bz-kpi-value">—</p>
+        <p class="bz-kpi-sub">Yo window agadi ko volume sanga compare garna 5D/10D/30D chhannus. Total stored history: {{ stored_broker_days }} trading days.</p>
+      {% endif %}
+    </div>
+  </section>
+
+  <div class="bz-section">
+    <h2>Highest broker-client flow</h2>
+    <p>The single biggest net buyer and net seller — meaning all clients trading through that broker
+       firm combined. This is flow through a firm, <strong>not</strong> that firm's holding and not one investor.</p>
+  </div>
+  <div class="bz-cols">
+    <article class="bz-panel">
+      <h3>Top net buyer (clients of)</h3>
+      {% if analysis.top_buyer %}
+        <p class="bz-broker-id">Broker {{ analysis.top_buyer.broker_code }}{% if analysis.top_buyer.broker_name %} <span class="bz-broker-name">{{ analysis.top_buyer.broker_name }}</span>{% endif %}</p>
+        <p class="bz-big valid">+{{ analysis.top_buyer.net_quantity|intcomma }} <span class="muted" style="font-size:15px">shares net</span></p>
+        <dl class="bz-facts">
+          <div><dt>Bought / Sold</dt><dd>{{ analysis.top_buyer.buy_quantity|intcomma }} / {{ analysis.top_buyer.sell_quantity|intcomma }}</dd></div>
+          <div><dt>Net share of volume</dt><dd>{{ analysis.top_buyer.net_share_of_volume|floatformat:2 }}%</dd></div>
+          <div><dt>Buy persistence</dt><dd>{{ analysis.top_buyer.positive_days }}/{{ analysis.days_available }} days<span class="bz-note">{{ analysis.top_buyer.buy_persistence|floatformat:1 }}% of stored days net buying</span></dd></div>
+          <div><dt>Avg buy / sell price</dt><dd>{% if analysis.top_buyer.avg_buy_price is not None %}Rs. {{ analysis.top_buyer.avg_buy_price|floatformat:2 }}{% else %}—{% endif %} / {% if analysis.top_buyer.avg_sell_price is not None %}Rs. {{ analysis.top_buyer.avg_sell_price|floatformat:2 }}{% else %}—{% endif %}</dd></div>
+          <div><dt>Gross share of volume</dt><dd>{{ analysis.top_buyer.gross_share_of_volume|floatformat:2 }}%<span class="bz-note">buy + sell activity through this firm</span></dd></div>
+          <div><dt>Rotation</dt><dd>{{ analysis.top_buyer.rotation }}</dd></div>
+        </dl>
+      {% else %}
+        <p class="bz-sub">No broker firm was a net buyer of {{ analysis.company.symbol }} in this window.</p>
+      {% endif %}
+    </article>
+
+    <article class="bz-panel">
+      <h3>Top net seller (clients of)</h3>
+      {% if analysis.top_seller %}
+        <p class="bz-broker-id">Broker {{ analysis.top_seller.broker_code }}{% if analysis.top_seller.broker_name %} <span class="bz-broker-name">{{ analysis.top_seller.broker_name }}</span>{% endif %}</p>
+        <p class="bz-big invalid">{{ analysis.top_seller.net_quantity|intcomma }} <span class="muted" style="font-size:15px">shares net</span></p>
+        <dl class="bz-facts">
+          <div><dt>Bought / Sold</dt><dd>{{ analysis.top_seller.buy_quantity|intcomma }} / {{ analysis.top_seller.sell_quantity|intcomma }}</dd></div>
+          <div><dt>Net share of volume</dt><dd>{{ analysis.top_seller.net_share_of_volume|floatformat:2 }}%</dd></div>
+          <div><dt>Sell persistence</dt><dd>{{ analysis.top_seller.negative_days }}/{{ analysis.days_available }} days<span class="bz-note">{{ analysis.top_seller.sell_persistence|floatformat:1 }}% of stored days net selling</span></dd></div>
+          <div><dt>Avg buy / sell price</dt><dd>{% if analysis.top_seller.avg_buy_price is not None %}Rs. {{ analysis.top_seller.avg_buy_price|floatformat:2 }}{% else %}—{% endif %} / {% if analysis.top_seller.avg_sell_price is not None %}Rs. {{ analysis.top_seller.avg_sell_price|floatformat:2 }}{% else %}—{% endif %}</dd></div>
+          <div><dt>Gross share of volume</dt><dd>{{ analysis.top_seller.gross_share_of_volume|floatformat:2 }}%<span class="bz-note">buy + sell activity through this firm</span></dd></div>
+          <div><dt>Rotation</dt><dd>{{ analysis.top_seller.rotation }}</dd></div>
+        </dl>
+      {% else %}
+        <p class="bz-sub">No broker firm was a net seller of {{ analysis.company.symbol }} in this window.</p>
+      {% endif %}
+    </article>
+  </div>
+
+  <div class="bz-cols">
+    <article class="bz-panel{% if not analysis.share_structure %} bz-needed bz-needed-compact{% endif %}">
+      <h3>Float, public shares &amp; holding context</h3>
+      {% if analysis.share_structure %}
+        <p class="bz-sub">Verified share-structure snapshot as of
+          {{ analysis.share_structure.snapshot.as_of|date:"Y-m-d" }} ·
+          source: {% if analysis.share_structure.snapshot.source_url %}<a href="{{ analysis.share_structure.snapshot.source_url }}" rel="noopener">{{ analysis.share_structure.snapshot.source_name }}</a>{% else %}{{ analysis.share_structure.snapshot.source_name }}{% endif %}.
+          This describes how the company's shares are structured — it still does not say who holds shares
+          bought through any broker.</p>
+        <dl class="bz-facts">
+          <div><dt>Listed shares</dt><dd>{{ analysis.share_structure.snapshot.listed_shares|default:"—" }}</dd></div>
+          <div><dt>Promoter shares</dt><dd>{{ analysis.share_structure.snapshot.promoter_shares|default:"—" }}<span class="bz-note">{{ analysis.share_structure.promoter_percent|floatformat:2 }}% of listed</span></dd></div>
+          <div><dt>Public shares</dt><dd>{{ analysis.share_structure.snapshot.public_shares|default:"—" }}<span class="bz-note">{{ analysis.share_structure.public_percent|floatformat:2 }}% of listed</span></dd></div>
+          <div><dt>Tradable float</dt><dd>{{ analysis.share_structure.snapshot.tradable_float_shares|default:"—" }}<span class="bz-note">{{ analysis.share_structure.float_percent|floatformat:2 }}% of listed</span></dd></div>
+          {% if analysis.share_structure.snapshot.promoter_lockin_until %}
+            <div><dt>Promoter lock-in until</dt><dd>{{ analysis.share_structure.snapshot.promoter_lockin_until|date:"Y-m-d" }}</dd></div>
+          {% endif %}
+          <div><dt>Window volume vs float</dt><dd>{% if analysis.share_structure.window_volume_percent_of_float is not None %}{{ analysis.share_structure.window_volume_percent_of_float|floatformat:2 }}%<span class="bz-note">of tradable float changed hands</span>{% else %}—{% endif %}</dd></div>
+          <div><dt>Top buyer net vs float</dt><dd>{% if analysis.share_structure.top_buyer_net_percent_of_float is not None %}{{ analysis.share_structure.top_buyer_net_percent_of_float|floatformat:2 }}%<span class="bz-note">of tradable float, via one broker's clients</span>{% else %}—{% endif %}</dd></div>
+        </dl>
+      {% else %}
+        <span class="bz-needed-tag">Data needed — not shown, not guessed</span>
+        <p class="bz-sub">No verified share-structure snapshot is stored for {{ analysis.company.symbol }},
+          so float / public / promoter figures are <strong>not</strong> displayed. They are never inferred
+          from traded volume or broker flow.</p>
+        <ul>
+          <li><strong>Next import:</strong> verified share-structure snapshot (listed / promoter / public / tradable float, as-of date, source) from company/NEPSE disclosure.</li>
+          <li>Until then, judge concentration only against traded volume (above) — a big net buy in a tiny-float stock means something very different from the same buy in a large-float stock.</li>
+          <li>Even with float data, broker flow cannot show any holder's actual holding % — that needs holding/BO data, which this page does not have.</li>
+        </ul>
+      {% endif %}
+    </article>
+
+    <article class="bz-panel{% if not analysis.contract_analysis %} bz-needed bz-needed-compact{% endif %}">
+      <h3>Real vs suspicious volume</h3>
+      {% if analysis.contract_analysis %}
+        <p class="bz-sub">Contract-level floorsheet check for this window:
+          {{ analysis.contract_analysis.structure.contract_count }} contracts covering
+          {{ analysis.contract_analysis.contract_volume }} shares
+          ({{ analysis.contract_analysis.coverage_percent|floatformat:2 }}% of summary volume).
+          “Suspicious” means verify — it is never proof of fake trading or manipulation.</p>
+        <dl class="bz-facts">
+          <div><dt>Small contracts (≤2,000)</dt><dd>{{ analysis.contract_analysis.small_contract_volume }}<span class="bz-note">{{ analysis.contract_analysis.small_contract_share|floatformat:2 }}% of contract volume</span></dd></div>
+          <div><dt>Bulk contracts (&gt;2,000)</dt><dd>{{ analysis.contract_analysis.structure.bulk_over_2000_quantity }}<span class="bz-note">{{ analysis.contract_analysis.structure.bulk_over_2000_share|floatformat:2 }}% of contract volume</span></dd></div>
+          <div><dt>Very large (&gt;5,000)</dt><dd>{{ analysis.contract_analysis.structure.bulk_over_5000_quantity }}<span class="bz-note">{{ analysis.contract_analysis.structure.bulk_over_5000_share|floatformat:2 }}%</span></dd></div>
+          <div><dt>Same-broker cross</dt><dd>{{ analysis.contract_analysis.structure.same_broker_cross_quantity }}<span class="bz-note">{{ analysis.contract_analysis.structure.same_broker_cross_share|floatformat:2 }}% bought &amp; sold via same firm</span></dd></div>
+          <div><dt>Round quantities</dt><dd>{{ analysis.contract_analysis.structure.round_quantity }}<span class="bz-note">{{ analysis.contract_analysis.structure.round_quantity_share|floatformat:2 }}% in exact 1,000s</span></dd></div>
+          <div><dt>Median / mean contract</dt><dd>{{ analysis.contract_analysis.structure.median_contract }} / {{ analysis.contract_analysis.structure.mean_contract }}<span class="bz-note">shares per contract</span></dd></div>
+          {% if analysis.contract_analysis.structure.top_pair %}
+            <div><dt>Top broker pair</dt><dd>{{ analysis.contract_analysis.structure.top_pair.0 }} → {{ analysis.contract_analysis.structure.top_pair.1 }}<span class="bz-note">{{ analysis.contract_analysis.structure.top_pair_quantity }} shares · {{ analysis.contract_analysis.structure.top_pair_share|floatformat:2 }}%</span></dd></div>
+          {% endif %}
+          <div><dt>Largest contract</dt><dd>{{ analysis.contract_analysis.structure.largest_quantity }}<span class="bz-note">shares in one contract</span></dd></div>
+          <div><dt>Suspicious upper bound</dt><dd>{{ analysis.contract_analysis.suspicious_quantity_upper_bound }}<span class="bz-note">{{ analysis.contract_analysis.suspicious_note }}</span></dd></div>
+        </dl>
+
+        <h3 style="margin-top:20px">Adjusted genuine flow (bulk down-weighted)</h3>
+        <p class="bz-sub">Raw net vs small-contract net vs adjusted net. If raw buying disappears once bulk
+          contracts are removed/down-weighted, treat the “accumulation” as unverified.</p>
+        <div class="bz-table-wrap">
+          <table>
+            <tr><th>Broker (clients of)</th><th>Raw net</th><th>Net ≤2,000</th><th>Adjusted net</th><th>Bulk share</th><th>Reading</th></tr>
+            {% for flow_row in analysis.contract_analysis.buyers %}
+              <tr>
+                <td class="bz-broker-cell">{{ flow_row.broker }}{% if flow_row.broker_name %}<span>{{ flow_row.broker_name }}</span>{% endif %}</td>
+                <td>{% if flow_row.raw_net > 0 %}+{% endif %}{{ flow_row.raw_net }}</td>
+                <td>{% if flow_row.net_le_2000 > 0 %}+{% endif %}{{ flow_row.net_le_2000 }}</td>
+                <td class="valid">+{{ flow_row.adjusted_genuine_net|floatformat:0 }}</td>
+                <td>{{ flow_row.bulk_gross_share|floatformat:1 }}%</td>
+                <td class="bz-wrap-cell">{{ flow_row.label }}</td>
+              </tr>
+            {% endfor %}
+            {% for flow_row in analysis.contract_analysis.sellers %}
+              <tr>
+                <td class="bz-broker-cell">{{ flow_row.broker }}{% if flow_row.broker_name %}<span>{{ flow_row.broker_name }}</span>{% endif %}</td>
+                <td>{{ flow_row.raw_net }}</td>
+                <td>{{ flow_row.net_le_2000 }}</td>
+                <td class="invalid">{{ flow_row.adjusted_genuine_net|floatformat:0 }}</td>
+                <td>{{ flow_row.bulk_gross_share|floatformat:1 }}%</td>
+                <td class="bz-wrap-cell">{{ flow_row.label }}</td>
+              </tr>
+            {% empty %}
+              {% if not analysis.contract_analysis.buyers %}
+                <tr><td colspan="6">No adjusted net flow in the stored contracts for this window.</td></tr>
+              {% endif %}
+            {% endfor %}
+          </table>
+        </div>
+      {% else %}
+        <span class="bz-needed-tag">Data needed — contract check unavailable</span>
+        <p class="bz-sub">No contract-level floorsheet rows are stored for {{ analysis.company.symbol }}
+          in this window, so genuine vs suspicious volume <strong>cannot</strong> be separated yet.
+          Everything above is raw daily broker-summary flow.</p>
+        <ul>
+          <li><strong>Next import:</strong> contract-level floorsheet for recent 60–90 days: <code>python manage.py backfill_broker_summaries --months 12 --contracts-days 90</code> (check disk first).</li>
+          <li>Until then, a concentrated net buy could still be one or two bulk/cross contracts — verify on the floorsheet before calling it genuine accumulation.</li>
+          <li>When contracts exist, this panel shows small vs bulk (&gt;2,000) volume, same-broker cross, top broker pair, and bulk-adjusted net flow per broker.</li>
+        </ul>
+      {% endif %}
+    </article>
+  </div>
+
+  <div class="bz-section">
+    <h2>Top buyers &amp; sellers — clients by broker firm</h2>
+    <p>Ranked by net quantity in the selected {{ days }}D window ({{ analysis.days_available }} trading day{{ analysis.days_available|pluralize }} used; {{ stored_broker_days }} days stored in total).
+       Consistency = how many of those days the firm's clients were net buying (buyers) or net selling (sellers).
+       One big day is weaker evidence than steady buying on most days.</p>
+  </div>
+  <div class="bz-cols">
+    <div>
+      <h3 class="valid">Top net buyers</h3>
+      <div class="bz-table-wrap">
+        <table>
+          <tr><th>#</th><th>Broker (clients of)</th><th>Buy</th><th>Sell</th><th>Net</th><th>Net % vol</th><th>Consistency</th><th>Avg buy price</th></tr>
+          {% for row in analysis.buyers %}
+            <tr>
+              <td>{{ forloop.counter }}</td>
+              <td class="bz-broker-cell">{{ row.broker_code }}{% if row.broker_name %}<span>{{ row.broker_name }}</span>{% endif %}</td>
+              <td>{{ row.buy_quantity|intcomma }}</td>
+              <td>{{ row.sell_quantity|intcomma }}</td>
+              <td class="valid">+{{ row.net_quantity|intcomma }}</td>
+              <td>{{ row.net_share_of_volume|floatformat:2 }}%</td>
+              <td>{{ row.positive_days }}/{{ analysis.days_available }} ({{ row.buy_persistence|floatformat:0 }}%)</td>
+              <td>{% if row.avg_buy_price is not None %}Rs. {{ row.avg_buy_price|floatformat:2 }}{% else %}—{% endif %}</td>
+            </tr>
+          {% empty %}
+            <tr><td colspan="8">No net-buying broker firm in this window.</td></tr>
+          {% endfor %}
+        </table>
+      </div>
+    </div>
+    <div>
+      <h3 class="invalid">Top net sellers</h3>
+      <div class="bz-table-wrap">
+        <table>
+          <tr><th>#</th><th>Broker (clients of)</th><th>Buy</th><th>Sell</th><th>Net</th><th>Net % vol</th><th>Consistency</th><th>Avg sell price</th></tr>
+          {% for row in analysis.sellers %}
+            <tr>
+              <td>{{ forloop.counter }}</td>
+              <td class="bz-broker-cell">{{ row.broker_code }}{% if row.broker_name %}<span>{{ row.broker_name }}</span>{% endif %}</td>
+              <td>{{ row.buy_quantity|intcomma }}</td>
+              <td>{{ row.sell_quantity|intcomma }}</td>
+              <td class="invalid">{{ row.net_quantity|intcomma }}</td>
+              <td>{{ row.net_share_of_volume|floatformat:2 }}%</td>
+              <td>{{ row.negative_days }}/{{ analysis.days_available }} ({{ row.sell_persistence|floatformat:0 }}%)</td>
+              <td>{% if row.avg_sell_price is not None %}Rs. {{ row.avg_sell_price|floatformat:2 }}{% else %}—{% endif %}</td>
+            </tr>
+          {% empty %}
+            <tr><td colspan="8">No net-selling broker firm in this window.</td></tr>
+          {% endfor %}
+        </table>
+      </div>
+    </div>
+  </div>
+
+  <div class="bz-section">
+    <h2>Day by day — latest {{ analysis.daily|length }} of {{ analysis.daily_total }} days</h2>
+    <p>Each stored summary day: traded volume, close, and the biggest net buyer/seller firm that day.
+       Steady top-buyer presence across days matters more than one spike.</p>
+  </div>
+  <div class="bz-table-wrap">
+    <table>
+      <tr><th>Date</th><th>Volume</th><th>Close</th><th>Top buyer (clients of)</th><th>Top-buyer share</th><th>Top seller (clients of)</th></tr>
+      {% for day in analysis.daily %}
+        <tr>
+          <td>{{ day.date|date:"Y-m-d" }}</td>
+          <td class="bz-vol-cell">{{ day.volume|intcomma }}<div class="bz-bar volume"><i style="width:{{ day.volume_bar }}%"></i></div></td>
+          <td>{% if day.close is not None %}Rs. {{ day.close|floatformat:2 }}{% else %}—{% endif %}</td>
+          <td class="valid">{{ day.top_buyer }}</td>
+          <td>{{ day.top_buyer_share|floatformat:2 }}%</td>
+          <td class="invalid">{{ day.top_seller }}</td>
+        </tr>
+      {% empty %}
+        <tr><td colspan="6">No broker summary days stored for this stock/window.</td></tr>
+      {% endfor %}
+    </table>
+  </div>
+
+  <article class="bz-panel bz-method">
+    <h3>How to read this — method &amp; limits</h3>
+    <ul>
+      <li><strong>Broker flow ≠ holding.</strong> “Broker 58 +50,000” means all clients trading through firm 58 bought 50,000 more shares than they sold. It is not firm 58's own holding, not one investor, and not proof of smart money.</li>
+      <li><strong>“Accumulation” here</strong> means concentrated, persistent net buying by clients of one/few firms: top-3 buyers absorbing ≥15% of traded volume, clearly more than top-3 sellers, with the top buyer net buying on at least half the stored days. Distribution is the mirror image. Both sides ≥25% is flagged “concentrated two-sided — verify” instead.</li>
+      <li><strong>Cross-check price &amp; volume.</strong> Accumulation with a falling price, or on shrinking volume (ratio below 1×), is weaker. Distribution into a rising price means demand is absorbing supply — for now.</li>
+      <li><strong>Raw vs adjusted.</strong> Summary flow is raw. Only stored floorsheet contracts allow the bulk/cross check and bulk-adjusted net; without them that panel says “data needed” rather than guessing. Suspicious bulk/cross means verify, never proven fake.</li>
+      <li><strong>Float needs a verified source.</strong> Public/float/holding context appears only from a verified share-structure snapshot — never estimated from volume. Small float makes the same net buy far more significant.</li>
+      <li><strong>Sanity check:</strong> across all broker firms, net quantities must cancel out.
+        This window's net sum is {{ analysis.net_sum }}
+        ({% if analysis.net_sum_valid %}<span class="valid">balanced ✓</span>{% else %}<span class="warn">not balanced — stored summaries are incomplete for this stock/window, treat figures with extra caution</span>{% endif %}).</li>
+      <li><strong>Not a buy signal.</strong> Use this with trend, support/resistance, volume, sector/market condition and fundamentals — then paper-trade before real money.</li>
+    </ul>
+  </article>
+{% endif %}
+
+<div class="bz-section">
+  <h2>Top accumulation-watch stocks — {{ ranking_days }}D ranking window</h2>
+  <p>All stocks ranked by concentrated, persistent raw client-flow buying over the
+     {{ ranking.days_available }} stored summary day{{ ranking.days_available|pluralize }}{% if ranking.latest_date %} (latest {{ ranking.latest_date|date:"Y-m-d" }}){% endif %}.
+     Score (0–100) rewards top-3 buy concentration and top-buyer persistence, plus buy-side dominance and a
+     positive price move{% if ranking.days_available < 5 %}; with fewer than 5 stored days the score is capped at 45{% endif %}.
+     This is a watchlist to investigate stock by stock — click a symbol for its full AI Agent analysis — not a buy list. Ranking is capped at 30D for speed; selected-stock agent uses all windows.</p>
 </div>
-<h2>Top Net Sellers — {{ days }} days</h2><div class="table-scroll" role="region" aria-label="Data table" tabindex="0">
-<table><tr><th>Broker</th><th>Buy</th><th>Sell</th><th>Net</th><th>Negative days</th><th>Rotation</th></tr>
-{% for x in flow.sellers %}<tr><td>{{ x.broker_code }} {{ x.broker_name }}</td><td>{{ x.buy_quantity }}</td><td>{{ x.sell_quantity }}</td><td class="invalid">{{ x.net_quantity }}</td><td>{{ x.negative_days }}/{{ flow.days_available }}</td><td>{{ x.rotation }}</td></tr>{% empty %}<tr><td colspan="6">No broker summary data available.</td></tr>{% endfor %}</table>
+<div class="bz-table-wrap">
+  <table>
+    <tr><th>#</th><th>Stock</th><th>Watch score</th><th>Verdict</th><th>Top buyer (clients of)</th><th>Buy conc.</th><th>Sell conc.</th><th>Persistence</th><th>Volume</th><th>Price</th><th>Close</th></tr>
+    {% for row in ranking.rows %}
+      <tr>
+        <td>{{ forloop.counter }}</td>
+        <td class="bz-broker-cell"><a href="?symbol={{ row.company.symbol|urlencode }}&amp;days={{ ranking_days }}">{{ row.company.symbol }}</a><span>{{ row.company.name }}{% if row.company.sector %} · {{ row.company.sector }}{% endif %}</span></td>
+        <td><span class="score">{{ row.score|floatformat:1 }}</span></td>
+        <td><span class="bz-badge {{ row.verdict.tone }}">{{ row.verdict.label }}</span></td>
+        <td>{% if row.top_buyer %}{{ row.top_buyer.broker_code }} <span class="valid">+{{ row.top_buyer.net_quantity|intcomma }}</span>{% else %}—{% endif %}</td>
+        <td class="valid">{{ row.buy_concentration|floatformat:2 }}%</td>
+        <td class="invalid">{{ row.sell_concentration|floatformat:2 }}%</td>
+        <td>{% if row.top_buyer %}{{ row.top_buyer.positive_days }}/{{ ranking.days_available }} ({{ row.top_buyer.buy_persistence|floatformat:0 }}%){% else %}—{% endif %}</td>
+        <td>{{ row.total_volume|intcomma }}</td>
+        <td>{% if row.price_return is not None %}<span class="{% if row.price_return > 0 %}valid{% elif row.price_return < 0 %}invalid{% endif %}">{% if row.price_return > 0 %}+{% endif %}{{ row.price_return|floatformat:2 }}%</span>{% else %}—{% endif %}</td>
+        <td>{% if row.latest_close is not None %}Rs. {{ row.latest_close|floatformat:2 }}{% else %}—{% endif %}</td>
+      </tr>
+    {% empty %}
+      <tr><td colspan="11">No accumulation-watch ranking yet — broker summaries are not stored, or no stock passed the minimum-volume filter in this window.</td></tr>
+    {% endfor %}
+  </table>
 </div>
-<h2>Window Summary</h2><div class="grid">{% for days_key, w in windows.items %}<div class="card"><h3>{{ days_key }} days</h3><p class="muted">Available: {{ w.days_available }} · Latest: {{ w.latest_date|default:"-" }}</p><p>Top buyer: {% if w.buyers %}{{ w.buyers.0.broker_code }} +{{ w.buyers.0.net_quantity }}{% else %}-{% endif %}<br>Top seller: {% if w.sellers %}{{ w.sellers.0.broker_code }} {{ w.sellers.0.net_quantity }}{% else %}-{% endif %}</p></div>{% endfor %}</div>
+
+<details class="bz-details">
+  <summary>Market-wide broker flow (secondary context)</summary>
+  <p class="muted" style="line-height:1.65">
+    Net buying/selling by each broker firm's clients across <strong>all stocks combined</strong> over the
+    {{ flow.days_available }} stored day{{ flow.days_available|pluralize }}{% if flow.latest_date %} (latest {{ flow.latest_date|date:"Y-m-d" }}){% endif %}.
+    A firm can top this list because of one unrelated stock — it does <strong>not</strong> show accumulation
+    in any particular share, and it is not any firm's holding. Use the stock-first analysis above for decisions.
+  </p>
+  <div class="bz-cols">
+    <div>
+      <h3 class="valid">Top net-buying firms (all stocks)</h3>
+      <div class="bz-table-wrap">
+        <table>
+          <tr><th>Broker (clients of)</th><th>Buy</th><th>Sell</th><th>Net</th><th>Net-buy days</th><th>Rotation</th></tr>
+          {% for row in flow.buyers %}
+            <tr>
+              <td class="bz-broker-cell">{{ row.broker_code }}{% if row.broker_name %}<span>{{ row.broker_name }}</span>{% endif %}</td>
+              <td>{{ row.buy_quantity|intcomma }}</td>
+              <td>{{ row.sell_quantity|intcomma }}</td>
+              <td class="valid">+{{ row.net_quantity|intcomma }}</td>
+              <td>{{ row.positive_days }}/{{ flow.days_available }} ({{ row.persistence|floatformat:0 }}%)</td>
+              <td>{{ row.rotation }}</td>
+            </tr>
+          {% empty %}
+            <tr><td colspan="6">No broker summary data available.</td></tr>
+          {% endfor %}
+        </table>
+      </div>
+    </div>
+    <div>
+      <h3 class="invalid">Top net-selling firms (all stocks)</h3>
+      <div class="bz-table-wrap">
+        <table>
+          <tr><th>Broker (clients of)</th><th>Buy</th><th>Sell</th><th>Net</th><th>Net-sell days</th><th>Rotation</th></tr>
+          {% for row in flow.sellers %}
+            <tr>
+              <td class="bz-broker-cell">{{ row.broker_code }}{% if row.broker_name %}<span>{{ row.broker_name }}</span>{% endif %}</td>
+              <td>{{ row.buy_quantity|intcomma }}</td>
+              <td>{{ row.sell_quantity|intcomma }}</td>
+              <td class="invalid">{{ row.net_quantity|intcomma }}</td>
+              <td>{{ row.negative_days }}/{{ flow.days_available }}</td>
+              <td>{{ row.rotation }}</td>
+            </tr>
+          {% empty %}
+            <tr><td colspan="6">No broker summary data available.</td></tr>
+          {% endfor %}
+        </table>
+      </div>
+    </div>
+  </div>
+</details>
+
+
+<p class="bz-disclaimer">
+  After-close analysis from stored broker summaries{% if analysis and analysis.contract_analysis %}, floorsheet contracts{% endif %}
+  and daily prices. Broker client flow shows where volume passed through, not who owns shares.
+  The agent action is a calculated decision aid, not a guaranteed buy/sell recommendation and no profit is guaranteed — backtest and paper-trade first.
+</p>
+
 {% endblock %}

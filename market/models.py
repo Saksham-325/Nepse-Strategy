@@ -103,6 +103,18 @@ class BrokerDailySummary(models.Model):
             models.Index(fields=["company", "-date"]),
             models.Index(fields=["broker", "-date"]),
             models.Index(fields=["date"]),
+            # Covering index for Broker Zone market-wide aggregation:
+            # date-range GROUP BY company/broker reads only this index
+            # instead of 100k+ table lookups on 2.8M summary rows.
+            models.Index(
+                fields=["date", "company", "broker"],
+                include=[
+                    "buy_quantity", "sell_quantity", "net_quantity",
+                    "buy_amount", "sell_amount", "net_amount",
+                    "buy_trades", "sell_trades",
+                ],
+                name="broker_summary_cover_idx",
+            ),
         ]
 
     def __str__(self):
@@ -275,3 +287,74 @@ class MarketEvent(models.Model):
 
     def __str__(self):
         return f"{self.event_date} {self.title}"
+
+
+class FloorsheetContract(models.Model):
+    """One executed floorsheet contract.
+
+    Optional/archival: Broker Zone uses these rows, when present, to split
+    raw broker-client flow into small-contract, bulk, cross and adjusted
+    flow.  Absence of rows means volume quality is unknown, never guessed.
+    """
+
+    company = models.ForeignKey(
+        Company, on_delete=models.CASCADE, related_name="floorsheet_contracts"
+    )
+    date = models.DateField()
+    contract_id = models.CharField(max_length=80, blank=True)
+    buyer_broker = models.ForeignKey(
+        Broker, on_delete=models.CASCADE, related_name="contracts_bought"
+    )
+    seller_broker = models.ForeignKey(
+        Broker, on_delete=models.CASCADE, related_name="contracts_sold"
+    )
+    quantity = models.BigIntegerField()
+    rate = models.DecimalField(max_digits=12, decimal_places=2, null=True, blank=True)
+    amount = models.DecimalField(max_digits=18, decimal_places=2, null=True, blank=True)
+    source = models.CharField(max_length=100, blank=True)
+
+    class Meta:
+        ordering = ["-date", "-quantity"]
+        indexes = [
+            models.Index(fields=["company", "-date"]),
+            models.Index(fields=["date"]),
+        ]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["date", "contract_id"],
+                condition=models.Q(contract_id__gt=""),
+                name="unique_floorsheet_contract_id_per_date",
+            )
+        ]
+
+    def __str__(self):
+        return f"{self.date} {self.company.symbol} {self.quantity}"
+
+
+class ShareStructureSnapshot(models.Model):
+    """Verified share-structure snapshot; never inferred from flow."""
+
+    company = models.ForeignKey(
+        Company, on_delete=models.CASCADE, related_name="share_structures"
+    )
+    as_of = models.DateField()
+    listed_shares = models.BigIntegerField(null=True, blank=True)
+    promoter_shares = models.BigIntegerField(null=True, blank=True)
+    public_shares = models.BigIntegerField(null=True, blank=True)
+    tradable_float_shares = models.BigIntegerField(null=True, blank=True)
+    promoter_lockin_until = models.DateField(null=True, blank=True)
+    source_name = models.CharField(max_length=150)
+    source_url = models.URLField(blank=True)
+    verified = models.BooleanField(default=False)
+
+    class Meta:
+        ordering = ["-as_of"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["company", "as_of", "source_name"],
+                name="unique_share_structure_snapshot",
+            )
+        ]
+
+    def __str__(self):
+        return f"{self.company.symbol} share structure {self.as_of}"

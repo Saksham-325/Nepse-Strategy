@@ -1,6 +1,6 @@
 {% extends "market/base.html" %}{% block content %}
 <section class="hero"><h1>Understand the Market. Detect Opportunities. Trade with Discipline.</h1>
-<p class="muted">Latest candle date: {{ latest_date|default:"No data yet" }} · Active companies: {{ total_companies }} ·</p>
+<p class="muted">Latest candle date: {{ latest_date|default:"No data yet" }} · Active companies: {{ total_companies }}</p>
 <p><a href="{% url 'scanner' %}">Open Scanner →</a> &nbsp; <a href="{% url 'ai_signals' %}">AI Signals →</a></p>
 <p class="muted">Every card below is clickable — click anywhere on a card to open its page.</p></section>
 
@@ -24,11 +24,11 @@
 <a class="card card-link" href="{% url 'dividends_mutual_funds' %}"><h3>💰 Dividends / Mutual Funds</h3><p class="muted">Dividend/AGM/rights events saved so far; verified source still needed.</p><span class="badge data">Data needed</span><p class="open">Open Dividends Page →</p></a>
 </div>
 
-<h2>News, Events, Case Studies &amp; Muse AI</h2><div class="grid">
+<h2>News, Events, Case Studies &amp; AI</h2><div class="grid">
 <a class="card card-link" href="{% url 'events' %}"><h3>📰 News &amp; Events Calendar</h3><p class="muted">Monetary policy, budget bhashan, AGM, dividend, results, rights.</p><span class="badge">Working</span>
 {% for e in upcoming_events %}<p>{{ e.event_date }} — {{ e.title }}</p>{% empty %}<p class="muted">No upcoming event saved yet.</p>{% endfor %}<p class="open">Open Events →</p></a>
 <a class="card card-link" href="{% url 'case_studies' %}"><h3>📚 Case Studies</h3><p class="muted">NFS, NABBC completed; HATHY pending.</p><span class="badge">Working</span><p class="open">Open Case Studies →</p></a>
-<a class="card card-link" href="{% url 'ai_signals' %}"><h3>🤖 Muse AI Signals</h3><p class="muted">Buy Watch / Wait / Avoid from calculated evidence only.</p><span class="badge">Working</span><p class="open">Open AI Signals →</p></a>
+<a class="card card-link" href="{% url 'ai_signals' %}"><h3>🤖 AI Signals</h3><p class="muted">Buy Watch / Wait / Avoid from calculated evidence only.</p><span class="badge">Working</span><p class="open">Open AI Signals →</p></a>
 <a class="card card-link" href="{% url 'portfolio' %}"><h3>💼 Portfolio — WACC</h3><p class="muted">Your real holdings, WACC profit/loss, stop-loss and target distance.</p><span class="badge">Working</span><p class="open">Open Portfolio →</p></a>
 </div>
 {% endblock %}

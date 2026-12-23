@@ -91,3 +91,93 @@ class DashboardCardPageTests(TestCase):
         response = self.client.get(reverse("breakout_scanner"))
         self.assertEqual(response.status_code, 200)
         self.assertContains(response, "No breakout found")
+
+
+class BrokerZoneProfessionalTests(TestCase):
+    def setUp(self):
+        from datetime import date, timedelta
+        from decimal import Decimal
+        from .models import (
+            Broker, BrokerDailySummary, Company, DailyPrice,
+            FloorsheetContract, ShareStructureSnapshot,
+        )
+        self.company = Company.objects.create(
+            symbol="TEST", name="Test Company", sector="Banking"
+        )
+        self.b58 = Broker.objects.create(code="58", name="Naasa")
+        self.b44 = Broker.objects.create(code="44", name="Seller Broker")
+        self.b6 = Broker.objects.create(code="6", name="Public Broker")
+        start = date(2026, 12, 14)
+        for i in range(5):
+            d = start + timedelta(days=i)
+            DailyPrice.objects.create(
+                company=self.company, date=d, open=100 + i, high=105 + i,
+                low=99 + i, close=100 + i * 2, volume=10000,
+            )
+            # 58 clients net +3000/day, 44 clients net -2500, 6 net -500.
+            BrokerDailySummary.objects.create(
+                company=self.company, broker=self.b58, date=d,
+                buy_quantity=4000, sell_quantity=1000, net_quantity=3000,
+                buy_amount=Decimal("400000"), sell_amount=Decimal("100000"),
+                net_amount=Decimal("300000"), buy_trades=40, sell_trades=10,
+            )
+            BrokerDailySummary.objects.create(
+                company=self.company, broker=self.b44, date=d,
+                buy_quantity=1000, sell_quantity=3500, net_quantity=-2500,
+                buy_amount=Decimal("100000"), sell_amount=Decimal("350000"),
+                net_amount=Decimal("-250000"), buy_trades=10, sell_trades=35,
+            )
+            BrokerDailySummary.objects.create(
+                company=self.company, broker=self.b6, date=d,
+                buy_quantity=5000, sell_quantity=5500, net_quantity=-500,
+                buy_amount=Decimal("500000"), sell_amount=Decimal("550000"),
+                net_amount=Decimal("-50000"), buy_trades=100, sell_trades=110,
+            )
+        self.start = start
+
+    def test_stock_analysis_calculations_and_no_invented_holding(self):
+        from .broker_zone import stock_broker_analysis
+        result = stock_broker_analysis(self.company, days=5)
+        self.assertEqual(result["total_volume"], 50000)
+        self.assertEqual(result["net_sum"], 0)
+        self.assertTrue(result["net_sum_valid"])
+        self.assertEqual(result["top_buyer"]["broker_code"], "58")
+        self.assertEqual(result["top_buyer"]["net_quantity"], 15000)
+        self.assertEqual(result["verdict"]["buy_concentration"], 30.0)
+        self.assertEqual(result["price_return"], 8.0)
+        self.assertIsNone(result["share_structure"])
+        self.assertFalse(result["contract_data_available"])
+
+    def test_page_is_stock_first_and_explains_data_needed(self):
+        response = self.client.get(reverse("broker_zone"), {"symbol": "TEST", "days": 5})
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, "Top accumulation-watch stocks")
+        self.assertContains(response, "No verified share-structure snapshot is stored")
+        self.assertContains(response, "No contract-level floorsheet rows are stored")
+        self.assertContains(response, "not a guaranteed buy/sell recommendation")
+
+    def test_contract_and_float_data_unlock_adjusted_sections(self):
+        from decimal import Decimal
+        from .broker_zone import stock_broker_analysis
+        from .models import FloorsheetContract, ShareStructureSnapshot
+        FloorsheetContract.objects.create(
+            company=self.company, date=self.start, contract_id="c1",
+            buyer_broker=self.b58, seller_broker=self.b44, quantity=5000,
+            rate=Decimal("100"), amount=Decimal("500000"), source="test",
+        )
+        FloorsheetContract.objects.create(
+            company=self.company, date=self.start, contract_id="c2",
+            buyer_broker=self.b58, seller_broker=self.b6, quantity=100,
+            rate=Decimal("100"), amount=Decimal("10000"), source="test",
+        )
+        ShareStructureSnapshot.objects.create(
+            company=self.company, as_of=self.start, listed_shares=1000000,
+            promoter_shares=700000, public_shares=300000,
+            tradable_float_shares=250000, source_name="Verified test source",
+            verified=True,
+        )
+        result = stock_broker_analysis(self.company, days=5)
+        self.assertTrue(result["contract_data_available"])
+        self.assertEqual(result["contract_analysis"]["structure"]["bulk_over_2000_quantity"], 5000)
+        self.assertEqual(result["share_structure"]["float_percent"], 25.0)
+        self.assertEqual(result["share_structure"]["window_volume_percent_of_float"], 20.0)

@@ -1,5 +1,5 @@
 {% extends "market/base.html" %}{% block title %}Breakout Scanner{% endblock %}{% block content %}
-<h1>📈 Breakout / Sideways / Unusual Volume</h1>
+<h1>📈 Breakout / Consolidation / Volume Strategy</h1>
 <p class="muted">{{ total_scanned }} liquid stocks scanned after close. Breakout needs close above resistance + volume + structure confirmation; intraday crossing alone is not confirmation. Do not chase above buy range.</p>
 <h2>Breakouts</h2>
 <table><tr><th>Symbol</th><th>Score</th><th>Close</th><th>Volume</th><th>Structure</th><th>Sleeping Stage</th><th>Trade Plan</th><th>Reasons</th></tr>
@@ -14,5 +14,12 @@
 <table><tr><th>Symbol</th><th>Volume Ratio</th><th>Score</th><th>Close</th><th>RSI</th><th>Reasons</th></tr>
 {% for item in unusual %}<tr><td><a href="{% url 'stock_detail' item.company.symbol %}">{{ item.company.symbol }}</a></td><td class="warn">{{ item.volume_ratio|floatformat:1 }}x</td><td><span class="score">{{ item.score }}</span></td><td>Rs. {{ item.close|floatformat:2 }}</td><td>{{ item.rsi|floatformat:1 }}</td><td class="muted">{{ item.reasons|join:" · " }}</td></tr>
 {% empty %}<tr><td colspan="6">No unusual-volume stock found today.</td></tr>{% endfor %}</table>
+
+<h2>Support-Buy Watch (consolidation support + reversal)</h2>
+<table><tr><th>Symbol</th><th>Score</th><th>Close</th><th>60D Range</th><th>Volume</th><th>Signals</th></tr>
+{% for item in support_buy %}<tr><td><a href="{% url 'stock_detail' item.company.symbol %}">{{ item.company.symbol }}</a></td><td><span class="score">{{ item.score }}</span></td><td>Rs. {{ item.close|floatformat:2 }}</td><td>{{ item.strategy.consolidation.support_60|floatformat:1 }}–{{ item.strategy.consolidation.resistance_60|floatformat:1 }}</td><td>{{ item.volume_ratio|floatformat:2 }}x</td><td class="muted">{{ item.strategy.consolidation.labels|join:" · " }}</td></tr>{% empty %}<tr><td colspan="6">No support-buy watch today.</td></tr>{% endfor %}</table>
+<h2>Volume Strategy Watch (dry-up / climax / confirmed breakout)</h2>
+<table><tr><th>Symbol</th><th>Score</th><th>Close</th><th>Volume Ratio</th><th>Dry-Up Ratio</th><th>Volume Labels</th></tr>
+{% for item in volume_watch %}<tr><td><a href="{% url 'stock_detail' item.company.symbol %}">{{ item.company.symbol }}</a></td><td><span class="score">{{ item.score }}</span></td><td>Rs. {{ item.close|floatformat:2 }}</td><td>{{ item.strategy.volume.volume_ratio|floatformat:2 }}x</td><td>{{ item.strategy.volume.dry_up_ratio|floatformat:2 }}x</td><td class="muted">{{ item.strategy.volume.labels|join:" · " }}</td></tr>{% empty %}<tr><td colspan="6">No volume-strategy watch today.</td></tr>{% endfor %}</table>
 <p><a href="{% url 'future_boom' %}">Future Boom Candidates →</a> · <a href="{% url 'scanner' %}">Scanner →</a></p>
 {% endblock %}

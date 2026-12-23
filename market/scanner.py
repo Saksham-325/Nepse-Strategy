@@ -8,6 +8,7 @@ from .levels import support_resistance
 from .models import Company, DailyPrice
 from .patterns import detect_candlesticks, price_action
 from .sleeping import sleeping_stock
+from .strategy_signals import strategy_analysis
 from .tradeplan import make_trade_plan
 
 
@@ -97,6 +98,7 @@ def analyse_company(company, candles, broker_data=None):
     action = price_action(candles)
     candlesticks = detect_candlesticks(candles)
     sleeping = sleeping_stock(candles)
+    strategy = strategy_analysis(candles)
 
     score = 0
     reasons = []
@@ -277,6 +279,29 @@ def analyse_company(company, candles, broker_data=None):
         for reason in sleeping["reasons"][:3]:
             reasons.append(f"Base: {reason}")
 
+    # YouTube-research inspired, testable rules: descriptive only until
+    # separately backtested.  Keep weights small versus trend/broker/plan.
+    fib = strategy.get("fibonacci") or {}
+    vol = strategy.get("volume") or {}
+    base = strategy.get("consolidation") or {}
+    if fib.get("in_golden_pocket") and latest_supertrend["trend"] == 1:
+        score += 2
+        reasons.append("Fibonacci 50–61.8% golden-pocket confluence")
+    if base.get("confirmed_breakout"):
+        score += 4
+        reasons.append("Volume-confirmed consolidation breakout")
+    elif base.get("support_buy_watch"):
+        score += 2
+        reasons.append("Support-buy watch near tested support")
+    if vol.get("is_dry_up") and base.get("is_consolidation"):
+        score += 1
+        reasons.append("Volume dry-up inside consolidation")
+    if vol.get("is_climax"):
+        score -= 2
+        reasons.append("Volume climax warning — verify next close")
+    for label in (vol.get("labels") or [])[:2]:
+        reasons.append(f"Volume: {label}")
+
     score = max(0, min(100, score))
 
     strong_confluence = (
@@ -332,6 +357,7 @@ def analyse_company(company, candles, broker_data=None):
         "candlesticks": candlesticks,
         "broker": broker_data,
         "sleeping": sleeping,
+        "strategy": strategy,
         "levels": levels,
         "trade_plan": trade_plan,
         "score": score,

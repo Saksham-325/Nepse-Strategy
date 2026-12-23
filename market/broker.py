@@ -1,7 +1,9 @@
 from collections import defaultdict
 
-from django.db.models import Max
+from django.core.cache import cache
+from django.db.models import Max, Sum
 
+from .broker_zone import CACHE_TTL, _summary_fingerprint, available_broker_dates
 from .models import BrokerDailySummary
 
 
@@ -102,25 +104,33 @@ def load_broker_analysis():
     return result
 
 def _available_dates(limit=30):
-    return list(
-        BrokerDailySummary.objects.order_by("-date")
-        .values_list("date", flat=True)
-        .distinct()[:limit]
-    )[::-1]
+    return available_broker_dates(limit=limit)
 
 
 def load_multi_day_broker_flow(days=20, limit=20):
     """Top net buyer/seller brokers over the last N available summary days.
 
-    Uses stored BrokerDailySummary rows only.  If fewer days exist, the
-    result says how many were actually available; nothing is invented.
+    Aggregated in the database per broker+day (a few thousand rows) instead
+    of loading every company row into Python, and cached per latest stored
+    date.  Uses stored BrokerDailySummary rows only; if fewer days exist,
+    the result says how many were actually available; nothing is invented.
     """
     dates = _available_dates(limit=max(days, 1))
     if not dates:
         return {"days_requested": days, "days_available": 0, "dates": [], "buyers": [], "sellers": []}
+    key = f"broker-flow:{days}:{limit}:{_summary_fingerprint()}"
+    cached = cache.get(key)
+    if cached is not None:
+        return cached
     rows = (
-        BrokerDailySummary.objects.filter(date__in=dates)
-        .values("broker__code", "broker__name", "date", "buy_quantity", "sell_quantity", "net_quantity")
+        BrokerDailySummary.objects.filter(date__gte=dates[0], date__lte=dates[-1])
+        .values("broker__code", "broker__name", "date")
+        .order_by()
+        .annotate(
+            total_buy=Sum("buy_quantity"),
+            total_sell=Sum("sell_quantity"),
+            total_net=Sum("net_quantity"),
+        )
     )
     agg = {}
     for row in rows:
@@ -131,10 +141,12 @@ def load_multi_day_broker_flow(days=20, limit=20):
             "positive_days": 0, "negative_days": 0, "active_days": 0,
             "daily_net": {},
         })
-        item["buy_quantity"] += row["buy_quantity"]
-        item["sell_quantity"] += row["sell_quantity"]
-        item["net_quantity"] += row["net_quantity"]
-        item["daily_net"][row["date"]] = item["daily_net"].get(row["date"], 0) + row["net_quantity"]
+        item["buy_quantity"] += row["total_buy"] or 0
+        item["sell_quantity"] += row["total_sell"] or 0
+        item["net_quantity"] += row["total_net"] or 0
+        item["daily_net"][row["date"]] = (
+            item["daily_net"].get(row["date"], 0) + (row["total_net"] or 0)
+        )
     for item in agg.values():
         nets = [item["daily_net"].get(d, 0) for d in dates]
         item["positive_days"] = sum(1 for n in nets if n > 0)
@@ -156,7 +168,7 @@ def load_multi_day_broker_flow(days=20, limit=20):
             item["rotation"] = "Neutral"
         item.pop("daily_net", None)
     ordered = sorted(agg.values(), key=lambda x: x["net_quantity"], reverse=True)
-    return {
+    result = {
         "days_requested": days,
         "days_available": len(dates),
         "dates": dates,
@@ -164,6 +176,8 @@ def load_multi_day_broker_flow(days=20, limit=20):
         "buyers": [x for x in ordered if x["net_quantity"] > 0][:limit],
         "sellers": [x for x in reversed(ordered) if x["net_quantity"] < 0][:limit],
     }
+    cache.set(key, result, CACHE_TTL)
+    return result
 
 
 def load_broker_windows():

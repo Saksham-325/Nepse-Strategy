@@ -8,7 +8,7 @@
     <a href="{% url 'dashboard' %}">🏠 Dashboard</a> |
     <a href="{% url 'broker_zone' %}">🏦 Broker Zone</a> |
     <a href="{% url 'events' %}">📰 News & Events</a> |
-    <a href="{% url 'ai_signals' %}">🤖 Muse AI Signals</a> |
+    <a href="{% url 'ai_signals' %}">🤖 AI Signals</a> |
     <a href="{% url 'future_boom' %}">🚀 Future Boom Candidates</a>
 </p>
 
@@ -64,7 +64,7 @@
                 Units (Rs.1 lakh, 1% risk):
                 {{ item.trade_plan.units }}
             </td>
-            <td class="reasons">{{ item.reasons|join:" · " }}{% if item.ai %}<div><strong>Muse AI: {{ item.ai.label }}</strong> ({{ item.ai.confidence }} confidence)</div>{% for w in item.ai.warnings %}<div class="invalid">{{ w }}</div>{% endfor %}{% endif %}</td>
+            <td class="reasons">{{ item.reasons|join:" · " }}{% if item.ai %}<div><strong>AI: {{ item.ai.label }}</strong> ({{ item.ai.confidence }} confidence)</div>{% for w in item.ai.warnings %}<div class="invalid">{{ w }}</div>{% endfor %}{% endif %}</td>
         </tr>
         {% empty %}
         <tr>
