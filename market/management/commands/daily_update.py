@@ -16,6 +16,7 @@ STEPS = [
     ("import_floorsheet", "Importing broker floorsheet"),
     ("update_predictions", "Updating old predictions"),
     ("save_predictions", "Saving today's Top 3 predictions"),
+    ("precompute_phase1", "Precomputing Phase 1 screeners (fast pages)"),
 ]
 
 

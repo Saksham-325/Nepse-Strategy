@@ -2,7 +2,7 @@ from datetime import date, datetime
 from decimal import Decimal
 
 from django.db.models import Count, Max, OuterRef, Subquery
-from django.http import JsonResponse
+from django.http import Http404, JsonResponse
 from django.shortcuts import get_object_or_404, redirect, render
 
 from .ai_decision import decide
@@ -27,6 +27,8 @@ from .models import (
     PortfolioHolding,
     Prediction,
 )
+from .phase1 import TOP_WINDOWS, broker_detail as build_broker_detail
+from .phase1 import phase1_page as build_phase1_page
 from .scanner import scan_ipo_stocks, scan_stocks
 from .strategy_signals import strategy_analysis
 
@@ -729,3 +731,31 @@ def dividends_mutual_funds(request):
         "dividend_data_available": False,
         "mutual_fund_data_available": False,
     })
+
+
+def phase1_page(request, slug):
+    try:
+        window = int(request.GET.get("window", 1))
+    except (TypeError, ValueError):
+        window = 1
+    context = build_phase1_page(slug, window=window)
+    if context is None:
+        raise Http404("Unknown Phase 1 page")
+    template = ("market/broker_top_buy_sell.html"
+                if slug == "broker-top-buy-sell"
+                else "market/phase1_page.html")
+    return render(request, template, context)
+
+
+def broker_detail(request, code):
+    try:
+        window = int(request.GET.get("window", 1))
+    except (TypeError, ValueError):
+        window = 1
+    detail = build_broker_detail(code, window=window)
+    if detail is None:
+        raise Http404("Unknown broker")
+    windows = [{"days": w, "active": w == detail["window"]}
+               for w in TOP_WINDOWS]
+    return render(request, "market/broker_detail.html",
+                  {"detail": detail, "windows": windows})

@@ -1,0 +1,113 @@
+{% extends "market/base.html" %}{% load humanize %}
+{% block title %}{{ page.title }}{% endblock %}
+{% block content %}
+<style>.broker-pair{display:grid;grid-template-columns:1fr 1fr;gap:18px;align-items:start}@media(max-width:900px){.broker-pair{grid-template-columns:1fr}}.broker-card{margin-bottom:14px}.broker-card h4{margin:0 0 6px;font-size:17px}.broker-nums{display:flex;flex-wrap:wrap;gap:14px;margin:8px 0}.broker-stocks{margin:10px 0 0;padding-left:18px}.broker-stocks li{margin-bottom:7px}</style>
+<p class="muted">{{ page.category }} · Data as of: <strong>{{ latest_date|default:"no data" }}</strong>{% if broker_date %} · Broker data as of: {{ broker_date }} ({{ broker_days }} stored days){% endif %} · After-close only</p>
+<h1>{{ page.title }}</h1>
+<p class="muted">{{ page.description }}</p>
+{% if windows %}
+<nav aria-label="Trading day window" style="display:flex;flex-wrap:wrap;gap:8px;margin:14px 0">
+{% for w in windows %}<a class="badge" style="{% if w.active %}background:var(--green);color:#04150a;font-weight:700{% endif %}" href="?window={{ w.days }}">{{ w.days }}D{% if w.capped %} (max {{ top.stored_days }}){% endif %}</a>{% endfor %}
+</nav>
+<p class="muted">Showing <strong>{{ top.actual_days }} trading days</strong> ({{ top.from_date }} → {{ top.latest_date }}) · Total stored broker history: {{ top.stored_days }} trading days{% if top.window > top.stored_days %} · {{ top.window }}D requested but only {{ top.stored_days }}D stored, so capped{% endif %}</p>
+{% endif %}
+
+{% if page_decision %}
+<section class="card" style="border-color:var(--green);margin-bottom:22px">
+<h3>AI Decision — {{ page_decision.verdict }}</h3>
+<p><span class="badge">{{ page_decision.action }}</span></p>
+<p><strong>Why:</strong> {{ page_decision.why }}</p>
+<p class="warn"><strong>Risk:</strong> {{ page_decision.risk }}</p>
+<p class="muted">Sajilo bhasama: mathi ko verdict herera matra decision linus, tala ko table evidence matra ho. No profit guaranteed — stop-loss bina entry nagarnus.</p>
+</section>
+{% endif %}
+
+{% for section in sections %}
+{% if section.side == "left" %}<div class="broker-pair">{% endif %}
+{% if section.side %}<div>{% endif %}<h2>{{ section.title }}</h2>
+{% if section.kind == "market" %}
+{% for m in section.rows %}
+<div class="grid">
+<div class="card"><h3>{{ m.advances }} Advances</h3><p class="muted">{{ m.declines }} declines · {{ m.unchanged }} unchanged · {{ m.stocks_traded }} stocks traded</p></div>
+<div class="card"><h3>Rs. {{ m.total_turnover|floatformat:0|intcomma }}</h3><p class="muted">Total turnover · Volume {{ m.total_volume|intcomma }} kitta</p></div>
+<div class="card"><h3>{{ m.avg_change_pct|floatformat:2 }}%</h3><p class="muted">Average stock change · Breadth ratio {{ m.breadth_ratio|floatformat:2 }}</p></div>
+</div>
+{% endfor %}
+{% elif section.kind == "stock" %}
+<div style="overflow-x:auto"><table>
+<tr><th>Stock</th><th>Close</th><th>Change</th><th>Volume</th><th>Vol Ratio</th><th>RSI</th><th>Key Level / Metric</th><th>Verdict → Action</th><th>Why / Risk</th></tr>
+{% for s in section.rows %}
+<tr>
+<td><a href="{% url 'stock_detail' s.symbol %}">{{ s.symbol }}</a><div class="muted">{{ s.name }}</div></td>
+<td>Rs. {{ s.close|floatformat:1 }}</td>
+<td class="{% if s.change_pct > 0 %}valid{% elif s.change_pct < 0 %}invalid{% endif %}">{{ s.change_pct|floatformat:2 }}%</td>
+<td>{{ s.volume|intcomma }}</td>
+<td>{{ s.volume_ratio|floatformat:2 }}x</td>
+<td>{% if s.rsi %}{{ s.rsi|floatformat:0 }}{% else %}-{% endif %}</td>
+<td class="muted">
+{% if s.year_low %}1Y {{ s.year_low|floatformat:0 }}–{{ s.year_high|floatformat:0 }}<br>{% endif %}
+{% if s.ma180 %}180D avg Rs. {{ s.ma180|floatformat:0 }} ({{ s.ma180_dist_pct|floatformat:1 }}%)<br>{% endif %}
+{% if s.volatility %}Volatility {{ s.volatility|floatformat:0 }}%<br>{% endif %}
+{% if s.circuit_upper or s.circuit_lower %}Circuits ↑{{ s.circuit_upper }} ↓{{ s.circuit_lower }}<br>{% endif %}
+{% if s.support %}Support Rs. {{ s.support|floatformat:0 }}{% endif %}{% if s.resistance %} · Resistance Rs. {{ s.resistance|floatformat:0 }}{% endif %}
+{% if s.sideways_score %}Sideways score {{ s.sideways_score }} · Base {{ s.base_low|floatformat:0 }}–{{ s.base_high|floatformat:0 }}{% endif %}
+</td>
+<td>{% if s.decision %}<strong>{{ s.decision.verdict }}</strong><br><span class="badge">{{ s.decision.action }}</span>{% endif %}</td>
+<td class="muted">{% if s.decision %}{{ s.decision.why }}<br><span class="warn">Risk: {{ s.decision.risk }}</span>{% endif %}</td>
+</tr>
+{% empty %}<tr><td colspan="9">No stock matches today from stored data. No signal is also a decision — wait.</td></tr>
+{% endfor %}
+</table></div>
+{% elif section.kind == "broker_stock" %}
+<div style="overflow-x:auto"><table>
+<tr><th>Stock</th><th>Broker</th><th>Net (kitta)</th><th>Detail</th><th>Verdict → Action</th><th>Why / Risk</th></tr>
+{% for r in section.rows %}
+<tr>
+<td><a href="{% url 'stock_detail' r.symbol %}">{{ r.symbol }}</a></td>
+<td><strong>{{ r.broker }}</strong> <span class="muted">{{ r.broker_name }}</span></td>
+<td class="{% if r.net > 0 or r.net_5d > 0 %}valid{% else %}invalid{% endif %}">{% if r.net %}{{ r.net|intcomma }}{% else %}{{ r.net_5d|intcomma }}{% endif %}</td>
+<td class="muted">{% if r.buy_days %}Net-buy {{ r.buy_days }}/{{ r.active_days }} days · Buy {{ r.buy|intcomma }} · Sell {{ r.sell|intcomma }}{% endif %}{% if r.net_prior is not None %}Prior 25D net {{ r.net_prior|intcomma }}{% endif %}</td>
+<td>{% if r.decision %}<strong>{{ r.decision.verdict }}</strong><br><span class="badge">{{ r.decision.action }}</span>{% endif %}</td>
+<td class="muted">{% if r.decision %}{{ r.decision.why }}<br><span class="warn">Risk: {{ r.decision.risk }}</span>{% endif %}</td>
+</tr>
+{% empty %}<tr><td colspan="6">No broker-flow match in stored data yet. Run daily update / backfill first.</td></tr>
+{% endfor %}
+</table></div>
+{% elif section.kind == "broker_day" %}
+{% for r in section.rows %}
+<article class="card broker-card">
+<h4>{{ r.broker }} <span class="muted">{{ r.broker_name }}</span></h4>
+<div class="broker-nums">
+<span>Buy (kitta)<br><strong>{{ r.buy|intcomma }}</strong></span>
+<span>Sell (kitta)<br><strong>{{ r.sell|intcomma }}</strong></span>
+<span>Baki Kitta (Buy-Sell)<br><strong class="{% if r.net > 0 %}valid{% else %}invalid{% endif %}">{{ r.net|intcomma }}</strong></span>
+</div>
+{% if r.decision %}<p><strong>{{ r.decision.verdict }}</strong> <span class="badge">{{ r.decision.action }}</span></p>
+<p class="muted">{{ r.decision.why }}<br><span class="warn">Risk: {{ r.decision.risk }}</span></p>{% endif %}
+<p><strong>Top 5 Bought Stocks</strong></p>
+<ol class="broker-stocks">
+{% for st in r.top_bought %}<li><a href="{% url 'stock_detail' st.symbol %}"><strong>{{ st.symbol }}</strong></a> <span class="muted">{{ st.name }}</span><br>Buy {{ st.buy|intcomma }} · Sell {{ st.sell|intcomma }} · Baki Kitta <span class="{% if st.net > 0 %}valid{% else %}invalid{% endif %}">{{ st.net|intcomma }}</span></li>{% empty %}<li class="muted">-</li>{% endfor %}
+</ol>
+<p><strong>Top 5 Sold Stocks</strong></p>
+<ol class="broker-stocks">
+{% for st in r.top_sold %}<li><a href="{% url 'stock_detail' st.symbol %}"><strong>{{ st.symbol }}</strong></a> <span class="muted">{{ st.name }}</span><br>Buy {{ st.buy|intcomma }} · Sell {{ st.sell|intcomma }} · Baki Kitta <span class="{% if st.net > 0 %}valid{% else %}invalid{% endif %}">{{ st.net|intcomma }}</span></li>{% empty %}<li class="muted">-</li>{% endfor %}
+</ol>
+</article>
+{% empty %}<p class="muted">No broker summary for this window yet.</p>{% endfor %}
+{% endif %}
+{% if section.side %}</div>{% endif %}{% if section.side == "right" %}</div>{% endif %}
+{% endfor %}
+
+<h2>Menu</h2>
+{% for category, items in menu %}
+<h3>{{ category }}</h3>
+<div class="grid">
+{% for label, slug in items %}
+{% if slug == "broker-heatmap-existing" %}<a class="card card-link" href="{% url 'broker_heatmap' %}"><h3>{{ label }}</h3><p class="open">Open →</p></a>
+{% elif slug %}<a class="card card-link" href="{% url 'phase1_page' slug %}"><h3>{{ label }}</h3><p class="open">Open →</p></a>
+{% else %}<a class="card card-link" href="{% url 'broker_zone' %}"><h3>{{ label }}</h3><p class="open">Open →</p></a>{% endif %}
+{% endfor %}
+</div>
+{% endfor %}
+<p class="muted">Broker flow = clients trading through a broker firm, not broker holding or smart-money proof. Verify bulk/cross contracts before trusting raw flow.</p>
+{% endblock %}

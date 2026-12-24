@@ -1,0 +1,72 @@
+{% extends "market/base.html" %}{% load humanize %}
+{% block title %}Broker Top Buy / Sell{% endblock %}
+{% block content %}
+<style>
+.broker-pair{display:grid;grid-template-columns:1fr 1fr;gap:20px;align-items:start}
+.broker-card{margin-bottom:14px}
+.broker-card h3{margin:0 0 4px;font-size:18px}
+.broker-nums{display:grid;grid-template-columns:repeat(3,1fr);gap:10px;margin:12px 0}
+.broker-nums span{background:rgba(255,255,255,.03);border:1px solid var(--border);border-radius:12px;padding:10px}
+.broker-stocks{margin:8px 0 0;padding-left:20px}
+.broker-stocks li{margin-bottom:8px}
+.window-nav{display:flex;flex-wrap:wrap;gap:8px;margin:14px 0}
+.window-nav a.active{background:var(--green);color:#04150a}
+@media(max-width:900px){.broker-pair{grid-template-columns:1fr}}
+@media(max-width:520px){.broker-nums{grid-template-columns:1fr 1fr}}
+</style>
+<h1>Broker Top Buy / Sell</h1>
+<p class="muted">Data as of: <strong>{{ top.latest_date|default:"no data" }}</strong></p>
+<nav class="window-nav" aria-label="Trading day window">
+{% for w in windows %}<a class="badge{% if w.active %} active{% endif %}" href="?window={{ w.days }}">{{ w.days }}D</a>{% endfor %}
+</nav>
+<p class="muted">Showing {{ top.actual_days }} trading day{{ top.actual_days|pluralize }} ({{ top.from_date }} → {{ top.latest_date }}) · Stored history: {{ top.stored_days }} trading days{% if top.window > top.stored_days %} · {{ top.window }}D capped at {{ top.stored_days }}D{% endif %}</p>
+
+{% if page_decision %}
+<section class="card" style="border-color:var(--green);margin-bottom:22px">
+<h3>AI Decision — {{ page_decision.verdict }}</h3>
+<p><span class="badge">{{ page_decision.action }}</span></p>
+<p>{{ page_decision.why }}</p>
+<p class="warn">{{ page_decision.risk }}</p>
+</section>
+{% endif %}
+
+<div class="broker-pair">
+<section>
+<h2>Top Buying Brokers ({{ top.actual_days }}D)</h2>
+{% for r in top.top_buyers %}
+<article class="card broker-card">
+<h3><a href="{% url 'broker_detail' r.broker %}?window={{ top.window }}">{{ r.broker }} {{ r.broker_name }}</a></h3>
+<div class="broker-nums">
+<span>Buy Units<br><strong>{{ r.buy|intcomma }}</strong></span>
+<span>Sell Units<br><strong>{{ r.sell|intcomma }}</strong></span>
+<span>{{ r.net_label }}<br><strong class="{% if r.net > 0 %}valid{% else %}invalid{% endif %}">{{ r.net_abs|intcomma }}</strong></span>
+</div>
+<p><strong>{{ r.decision.verdict }}</strong> <span class="badge">{{ r.decision.action }}</span></p>
+<p><strong>Top 5 Bought Stocks</strong></p>
+<ol class="broker-stocks">
+{% for st in r.top_bought %}<li><a href="{% url 'stock_detail' st.symbol %}">{{ st.symbol }}</a> <span class="muted">{{ st.name }}</span><br>Buy {{ st.buy|intcomma }} · Sell {{ st.sell|intcomma }} · {{ st.net_label }} <span class="{% if st.net > 0 %}valid{% else %}invalid{% endif %}">{{ st.net_abs|intcomma }}</span></li>{% empty %}<li class="muted">—</li>{% endfor %}
+</ol>
+</article>
+{% empty %}<p class="muted">No data for this window.</p>{% endfor %}
+</section>
+
+<section>
+<h2>Top Selling Brokers ({{ top.actual_days }}D)</h2>
+{% for r in top.top_sellers %}
+<article class="card broker-card">
+<h3><a href="{% url 'broker_detail' r.broker %}?window={{ top.window }}">{{ r.broker }} {{ r.broker_name }}</a></h3>
+<div class="broker-nums">
+<span>Buy Units<br><strong>{{ r.buy|intcomma }}</strong></span>
+<span>Sell Units<br><strong>{{ r.sell|intcomma }}</strong></span>
+<span>{{ r.net_label }}<br><strong class="{% if r.net > 0 %}valid{% else %}invalid{% endif %}">{{ r.net_abs|intcomma }}</strong></span>
+</div>
+<p><strong>{{ r.decision.verdict }}</strong> <span class="badge">{{ r.decision.action }}</span></p>
+<p><strong>Top 5 Sold Stocks</strong></p>
+<ol class="broker-stocks">
+{% for st in r.top_sold %}<li><a href="{% url 'stock_detail' st.symbol %}">{{ st.symbol }}</a> <span class="muted">{{ st.name }}</span><br>Buy {{ st.buy|intcomma }} · Sell {{ st.sell|intcomma }} · {{ st.net_label }} <span class="{% if st.net > 0 %}valid{% else %}invalid{% endif %}">{{ st.net_abs|intcomma }}</span></li>{% empty %}<li class="muted">—</li>{% endfor %}
+</ol>
+</article>
+{% empty %}<p class="muted">No data for this window.</p>{% endfor %}
+</section>
+</div>
+{% endblock %}

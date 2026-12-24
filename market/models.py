@@ -49,6 +49,8 @@ class DailyPrice(models.Model):
         indexes = [
             models.Index(fields=["company", "-date"]),
             models.Index(fields=["date"]),
+            models.Index(fields=["company", "low", "high"],
+                         name="price_company_low_high_idx"),
         ]
 
     def __str__(self):
@@ -358,3 +360,20 @@ class ShareStructureSnapshot(models.Model):
 
     def __str__(self):
         return f"{self.company.symbol} share structure {self.as_of}"
+
+
+class PrecomputedSnapshot(models.Model):
+    """Persistent precomputed page data (Phase 1 screeners).
+
+    Heavy aggregation runs once in daily_update / precompute_phase1 and
+    pages read this single row, so page load never scans millions of
+    candle/broker rows. Fingerprint mismatch = stale, recompute once.
+    """
+
+    key = models.CharField(max_length=80, unique=True)
+    fingerprint = models.CharField(max_length=120)
+    payload = models.JSONField(default=dict)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    def __str__(self):
+        return f"{self.key} @ {self.fingerprint}"

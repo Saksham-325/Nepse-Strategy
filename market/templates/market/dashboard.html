@@ -4,11 +4,35 @@
 <p><a href="{% url 'scanner' %}">Open Scanner →</a> &nbsp; <a href="{% url 'ai_signals' %}">AI Signals →</a></p>
 <p class="muted">Every card below is clickable — click anywhere on a card to open its page.</p></section>
 
+<h2>Market Information</h2><div class="grid">
+<a class="card card-link" href="{% url 'phase1_page' 'market' %}"><h3>📺 Market Overview</h3><p class="muted">Breadth verdict, turnover, volume — decision first.</p><span class="badge">Working</span><p class="open">Open Market →</p></a>
+<a class="card card-link" href="{% url 'phase1_page' 'market-toppers' %}"><h3>🏅 Market Toppers</h3><p class="muted">Top gainers, losers, turnover, volume.</p><span class="badge">Working</span><p class="open">Open Toppers →</p></a>
+<a class="card card-link" href="{% url 'phase1_page' 'top-gainers-losers' %}"><h3>↕️ Top Gainers / Losers</h3><p class="muted">Biggest movers with chase-risk warning.</p><span class="badge">Working</span><p class="open">Open Gainers/Losers →</p></a>
+</div>
+
+<h2>Premium Services</h2><div class="grid">
+<a class="card card-link" href="{% url 'phase1_page' 'near-1y-low' %}"><h3>📉 Near 1 Year Low</h3><p class="muted">Cheap zone + reversal confirmation check.</p><span class="badge">Working</span><p class="open">Open →</p></a>
+<a class="card card-link" href="{% url 'phase1_page' 'near-1y-high' %}"><h3>📈 Near 1 Year High</h3><p class="muted">Momentum vs resistance, volume decides.</p><span class="badge">Working</span><p class="open">Open →</p></a>
+<a class="card card-link" href="{% url 'phase1_page' 'near-alltime-low' %}"><h3>⬇️ Near All-Time Low</h3><p class="muted">Within 15% of stored all-time low.</p><span class="badge">Working</span><p class="open">Open →</p></a>
+<a class="card card-link" href="{% url 'phase1_page' 'near-alltime-high' %}"><h3>⬆️ Near All-Time High</h3><p class="muted">No overhead supply if it breaks with volume.</p><span class="badge">Working</span><p class="open">Open →</p></a>
+<a class="card card-link" href="{% url 'phase1_page' 'below-180d-average' %}"><h3>📐 Below 180-Day Average</h3><p class="muted">Value zone or deep downtrend — labelled.</p><span class="badge">Working</span><p class="open">Open →</p></a>
+<a class="card card-link" href="{% url 'phase1_page' 'unusual-volume' %}"><h3>🔊 Unusual Volume</h3><p class="muted">2x+ volume, buying vs distribution separated.</p><span class="badge">Working</span><p class="open">Open →</p></a>
+<a class="card card-link" href="{% url 'phase1_page' 'stock-volatility' %}"><h3>% Stock Volatility</h3><p class="muted">Position-size guidance by volatility.</p><span class="badge">Working</span><p class="open">Open →</p></a>
+<a class="card card-link" href="{% url 'phase1_page' 'circuit-counts' %}"><h3># Circuit Counts</h3><p class="muted">Circuit-prone stocks — exit risk warning.</p><span class="badge">Working</span><p class="open">Open →</p></a>
+<a class="card card-link" href="{% url 'phase1_page' 'rsi-screener' %}"><h3>🌊 RSI Screener</h3><p class="muted">Oversold, overbought, rising momentum.</p><span class="badge">Working</span><p class="open">Open →</p></a>
+<a class="card card-link" href="{% url 'phase1_page' 'support-resistance' %}"><h3>🧱 Support / Resistance Table</h3><p class="muted">Nearest zones + distance from close.</p><span class="badge">Working</span><p class="open">Open →</p></a>
+<a class="card card-link" href="{% url 'phase1_page' 'sideways-detector' %}"><h3>↔️ Sideways Detector</h3><p class="muted">Tight 60-day bases with breakout trigger.</p><span class="badge">Working</span><p class="open">Open →</p></a>
+<a class="card card-link" href="{% url 'phase1_page' 'breakout-breakdown' %}"><h3>🚀 Breakout / Breakdown</h3><p class="muted">60-day extremes broken, volume confirmed or not.</p><span class="badge">Working</span><p class="open">Open →</p></a>
+</div>
+
 <h2>Broker Zone</h2><div class="grid">
 <a class="card card-link" href="{% url 'broker_zone' %}"><h3>🏦 Accumulation / Distribution</h3><p class="muted">5/10/20/30-day broker net flow, persistence and rotation.</p><span class="badge">Live from stored summaries</span><p class="open">Open Broker Zone →</p></a>
 <a class="card card-link" href="{% url 'fake_flow' %}"><h3>🕵️ Fake-Flow Filter</h3><p class="muted">Raw flow vs suspicious bulk/pair/cross flow vs adjusted genuine flow.</p><span class="badge data">Contract import pending</span><p class="open">Open Fake-Flow Filter →</p></a>
 <a class="card card-link" href="{% url 'bo_to_bo' %}"><h3>🔁 BO-to-BO Transfer Check</h3><p class="muted">Holding jump without matching live-market quantity = possible off-market transfer — verify.</p><span class="badge planned">Needs holding-change data</span><p class="open">Open BO-to-BO Check →</p></a>
 <a class="card card-link" href="{% url 'broker_heatmap' %}"><h3>🔥 Broker HeatMap / Entry-Exit</h3><p class="muted">Multi-day broker net-flow heat, persistence and entry/exit rotation.</p><span class="badge">Live from stored summaries</span><p class="open">Open HeatMap →</p></a>
+<a class="card card-link" href="{% url 'phase1_page' 'broker-favorite' %}"><h3>❤️ Broker Favorite</h3><p class="muted">Persistent 30D broker-client net buying.</p><span class="badge">Working</span><p class="open">Open Broker Favorite →</p></a>
+<a class="card card-link" href="{% url 'phase1_page' 'broker-top-buy-sell' %}"><h3>👥 Broker Top Buy / Sell</h3><p class="muted">Heaviest brokers on latest stored day.</p><span class="badge">Working</span><p class="open">Open Top Buy/Sell →</p></a>
+<a class="card card-link" href="{% url 'phase1_page' 'broker-entry-exit' %}"><h3>🚪 Broker Entry / Exit</h3><p class="muted">Flow flipping: last 5D vs prior 25D.</p><span class="badge">Working</span><p class="open">Open Entry/Exit →</p></a>
 </div>
 
 <h2>Premium Scanners</h2><div class="grid">

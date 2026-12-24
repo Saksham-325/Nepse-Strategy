@@ -173,7 +173,7 @@ class DailyUpdateRobustnessTests(TestCase):
 
         self.assertEqual(calls, [
             "update_daily", "import_floorsheet",
-            "update_predictions", "save_predictions",
+            "update_predictions", "save_predictions", "precompute_phase1",
         ])
         self.assertEqual(result["failures"], ["import_floorsheet"])
 

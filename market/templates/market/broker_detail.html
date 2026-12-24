@@ -1,0 +1,56 @@
+{% extends "market/base.html" %}{% load humanize %}
+{% block title %}Broker {{ detail.broker }} — {{ detail.broker_name }}{% endblock %}
+{% block content %}
+<style>
+.broker-pair{display:grid;grid-template-columns:1fr 1fr;gap:20px;align-items:start}
+.broker-nums{display:grid;grid-template-columns:repeat(3,1fr);gap:12px;margin:16px 0}
+.broker-stocks{margin:8px 0 0;padding-left:20px}
+.broker-stocks li{margin-bottom:8px}
+.window-nav{display:flex;flex-wrap:wrap;gap:8px;margin:14px 0}
+.window-nav a.active{background:var(--green);color:#04150a}
+.table-wrap{overflow-x:auto}
+@media(max-width:900px){.broker-pair{grid-template-columns:1fr}}
+@media(max-width:520px){.broker-nums{grid-template-columns:1fr}}
+</style>
+<p><a href="{% url 'phase1_page' 'broker-top-buy-sell' %}?window={{ detail.window }}">← Broker Top Buy / Sell</a></p>
+<h1>Broker {{ detail.broker }} — {{ detail.broker_name }}</h1>
+<p class="muted">Data as of: <strong>{{ detail.latest_date|default:"no data" }}</strong></p>
+<nav class="window-nav" aria-label="Trading day window">
+{% for w in windows %}<a class="badge{% if w.active %} active{% endif %}" href="?window={{ w.days }}">{{ w.days }}D</a>{% endfor %}
+</nav>
+<p class="muted">Showing {{ detail.actual_days }} trading day{{ detail.actual_days|pluralize }} ({{ detail.from_date }} → {{ detail.latest_date }}) · Stored history: {{ detail.stored_days }} trading days{% if detail.window > detail.stored_days %} · {{ detail.window }}D capped at {{ detail.stored_days }}D{% endif %}</p>
+
+<div class="broker-nums">
+<div class="card"><h3>{{ detail.selected.buy|intcomma }}</h3><p class="muted">Buy Units ({{ detail.actual_days }}D)</p></div>
+<div class="card"><h3>{{ detail.selected.sell|intcomma }}</h3><p class="muted">Sell Units ({{ detail.actual_days }}D)</p></div>
+<div class="card"><h3 class="{% if detail.selected.net > 0 %}valid{% else %}invalid{% endif %}">{{ detail.selected.net_abs|intcomma }}</h3><p class="muted">{{ detail.selected.net_label }} ({{ detail.actual_days }}D)</p></div>
+</div>
+
+<h2>Window Summary</h2>
+<div class="table-wrap"><table>
+<tr><th>Window</th><th>Buy Units</th><th>Sell Units</th><th>Remaining Units</th></tr>
+{% for w in detail.windows %}
+<tr{% if w.days == detail.window %} style="outline:1px solid var(--green)"{% endif %}>
+<td><a href="?window={{ w.days }}">{{ w.days }}D</a>{% if w.actual_days < w.days %} <span class="muted">({{ w.actual_days }}D stored)</span>{% endif %}</td>
+<td>{{ w.buy|intcomma }}</td>
+<td>{{ w.sell|intcomma }}</td>
+<td class="{% if w.net > 0 %}valid{% else %}invalid{% endif %}">{{ w.net_label }} {{ w.net_abs|intcomma }}</td>
+</tr>
+{% endfor %}
+</table></div>
+
+<div class="broker-pair">
+<section class="card">
+<h2>Top Bought Stocks ({{ detail.actual_days }}D)</h2>
+<ol class="broker-stocks">
+{% for st in detail.top_bought %}<li><a href="{% url 'stock_detail' st.symbol %}">{{ st.symbol }}</a> <span class="muted">{{ st.name }}</span><br>Buy {{ st.buy|intcomma }} · Sell {{ st.sell|intcomma }} · {{ st.net_label }} <span class="{% if st.net > 0 %}valid{% else %}invalid{% endif %}">{{ st.net_abs|intcomma }}</span></li>{% empty %}<li class="muted">—</li>{% endfor %}
+</ol>
+</section>
+<section class="card">
+<h2>Top Sold Stocks ({{ detail.actual_days }}D)</h2>
+<ol class="broker-stocks">
+{% for st in detail.top_sold %}<li><a href="{% url 'stock_detail' st.symbol %}">{{ st.symbol }}</a> <span class="muted">{{ st.name }}</span><br>Buy {{ st.buy|intcomma }} · Sell {{ st.sell|intcomma }} · {{ st.net_label }} <span class="{% if st.net > 0 %}valid{% else %}invalid{% endif %}">{{ st.net_abs|intcomma }}</span></li>{% empty %}<li class="muted">—</li>{% endfor %}
+</ol>
+</section>
+</div>
+{% endblock %}

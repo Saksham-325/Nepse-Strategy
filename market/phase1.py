@@ -1,0 +1,940 @@
+"""Phase 1 possible-now features: market/broker/premium screeners.
+
+All values come from stored DailyPrice + BrokerDailySummary rows only.
+Nothing is invented: missing history is labelled, broker flow is clients
+trading through a broker firm (not broker holding / smart-money identity).
+Heavy work is DB aggregation + one grouped candle load, cached 30 minutes
+keyed by a data fingerprint so daily_update invalidates stale results.
+"""
+import math
+import statistics
+from collections import defaultdict
+from datetime import timedelta
+
+from django.core.cache import cache
+from django.db.models import Case, Count, IntegerField, Max, Min, Q, Sum, When
+
+from .indicators import rsi as rsi_series
+from .levels import support_resistance
+from .models import Broker, BrokerDailySummary, Company, DailyPrice, PrecomputedSnapshot
+from .scanner import is_ordinary_share
+
+CACHE_TTL = 1800
+CIRCUIT_PCT = 9.5  # NEPSE daily circuit is ~10%; 9.5 catches near-circuit closes
+
+
+def _price_fingerprint():
+    # Max(id) only: SQLite answers from the PK instantly, while
+    # Max(id)+Max(date) together scanned 2.8M broker rows (0.33s).
+    # Any insert/re-import raises max id, so staleness is still caught.
+    return str(DailyPrice.objects.aggregate(m=Max("id"))["m"])
+
+
+def _broker_fingerprint():
+    return str(BrokerDailySummary.objects.aggregate(m=Max("id"))["m"])
+
+
+def _jsonable(value):
+    """Dates -> ISO strings so payloads survive JSON storage."""
+    import datetime
+    if isinstance(value, dict):
+        return {k: _jsonable(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_jsonable(v) for v in value]
+    if isinstance(value, datetime.date):
+        return value.isoformat()
+    return value
+
+
+def _stored(key, fingerprint, compute):
+    """Memory cache -> persistent PrecomputedSnapshot row -> compute once.
+
+    Pages therefore never scan candle/broker tables after daily_update
+    (or the first compute) has stored the snapshot.
+    """
+    cache_key = f"{key}:{fingerprint}"
+    cached = cache.get(cache_key)
+    if cached is not None:
+        return cached
+    row = PrecomputedSnapshot.objects.filter(key=key).first()
+    if row and row.fingerprint == fingerprint:
+        cache.set(cache_key, row.payload, CACHE_TTL)
+        return row.payload
+    result = _jsonable(compute())
+    PrecomputedSnapshot.objects.update_or_create(
+        key=key, defaults={"fingerprint": fingerprint, "payload": result})
+    cache.set(cache_key, result, CACHE_TTL)
+    return result
+
+
+def _pct(part, whole):
+    return (part / whole * 100) if whole else 0.0
+
+
+def _decision(verdict, action, why, risk):
+    return {"verdict": verdict, "action": action, "why": why, "risk": risk}
+
+
+def load_snapshot():
+    """Per-stock metrics; served from precomputed snapshot when fresh."""
+    return _stored("phase1-snapshot", _price_fingerprint(),
+                   _load_snapshot_uncached)
+
+
+def _load_snapshot_uncached():
+    latest = DailyPrice.objects.aggregate(d=Max("date"))["d"]
+    if not latest:
+        return {"latest_date": None, "stocks": [], "market": {}}
+    companies = {
+        c.id: c for c in Company.objects.filter(is_active=True)
+        if is_ordinary_share(c)
+    }
+    # Trading-day cutoffs from stored dates (not calendar guesses).
+    dates = list(
+        DailyPrice.objects.values_list("date", flat=True)
+        .distinct().order_by("-date")[:260]
+    )
+    cutoff_260 = dates[-1] if dates else latest
+    cutoff_180 = dates[179] if len(dates) > 179 else cutoff_260
+    year_ago = latest - timedelta(days=365)
+
+    # All-time + 1Y extremes via DB aggregation.
+    extremes, year_extremes = {}, {}
+    for row in DailyPrice.objects.filter(company_id__in=companies).values(
+        "company_id"
+    ).annotate(
+        at_low=Min("low"), at_high=Max("high"),
+        y_low=Min("low", filter=Q(date__gte=year_ago)),
+        y_high=Max("high", filter=Q(date__gte=year_ago)),
+    ):
+        extremes[row["company_id"]] = row
+        year_extremes[row["company_id"]] = row
+
+    # One grouped load of the last ~260 trading days.
+    grouped = defaultdict(list)
+    rows = (
+        DailyPrice.objects.filter(
+            company_id__in=companies, date__gte=cutoff_260
+        )
+        .order_by("company_id", "date")
+        .values("company_id", "date", "open", "high", "low", "close",
+                "volume", "turnover")
+    )
+    for row in rows:
+        grouped[row["company_id"]].append({
+            "date": row["date"], "open": float(row["open"]),
+            "high": float(row["high"]), "low": float(row["low"]),
+            "close": float(row["close"]), "volume": row["volume"] or 0,
+            "turnover": float(row["turnover"] or 0),
+        })
+
+    stocks = []
+    for cid, candles in grouped.items():
+        if not candles or candles[-1]["date"] != latest:
+            continue  # not traded on latest stored day; stale, skip
+        company = companies[cid]
+        closes = [c["close"] for c in candles]
+        volumes = [c["volume"] for c in candles]
+        close = closes[-1]
+        prev = closes[-2] if len(closes) > 1 else close
+        change_pct = _pct(close - prev, prev)
+        returns = [
+            (closes[i] - closes[i - 1]) / closes[i - 1]
+            for i in range(1, len(closes)) if closes[i - 1]
+        ]
+        vol20 = returns[-20:]
+        volatility = (
+            statistics.pstdev(vol20) * math.sqrt(250) * 100
+            if len(vol20) >= 10 else None
+        )
+        avg_vol20 = statistics.mean(volumes[-21:-1]) if len(volumes) > 21 else (
+            statistics.mean(volumes[:-1]) if len(volumes) > 1 else 0)
+        ma180_rows = [c["close"] for c in candles if c["date"] >= cutoff_180]
+        ma180 = statistics.mean(ma180_rows[-180:]) if len(ma180_rows) >= 60 else None
+        rsi_values = rsi_series(closes, 14)
+        rsi_now = rsi_values[-1] if rsi_values else None
+        rsi_prev = rsi_values[-6] if len(rsi_values) > 6 else None
+        # Circuit counts over loaded window (~260 trading days).
+        upper = sum(1 for r in returns if r * 100 >= CIRCUIT_PCT)
+        lower = sum(1 for r in returns if r * 100 <= -CIRCUIT_PCT)
+        # Sideways: 60D range tight + low drift.
+        seg60 = candles[-60:]
+        hi60 = max(c["high"] for c in seg60)
+        lo60 = min(c["low"] for c in seg60)
+        range_pct = _pct(hi60 - lo60, lo60)
+        drift_pct = abs(_pct(close - seg60[0]["close"], seg60[0]["close"]))
+        sideways_score = None
+        if len(seg60) >= 40:
+            sideways_score = max(0, round(
+                100 - range_pct * 1.6 - drift_pct * 1.2))
+        # Breakout / breakdown vs prior 60D extremes (excluding today).
+        prior = candles[-61:-1]
+        breakout = breakdown = False
+        if len(prior) >= 40:
+            breakout = close > max(c["high"] for c in prior)
+            breakdown = close < min(c["low"] for c in prior)
+        ext = extremes.get(cid, {})
+        yext = year_extremes.get(cid, {})
+        sr = support_resistance(candles) if len(candles) >= 60 else None
+        support = sr["support_1"]["center"] if sr and sr.get("support_1") else None
+        resistance = (
+            sr["resistance_1"]["center"]
+            if sr and sr.get("resistance_1") else None
+        )
+        stocks.append({
+            "symbol": company.symbol, "name": company.name,
+            "sector": company.sector or "",
+            "close": close, "prev_close": prev, "change_pct": change_pct,
+            "volume": volumes[-1], "turnover": candles[-1]["turnover"],
+            "avg_volume_20": avg_vol20,
+            "volume_ratio": (volumes[-1] / avg_vol20) if avg_vol20 else 0,
+            "rsi": rsi_now,
+            "rsi_trend": (rsi_now - rsi_prev)
+            if rsi_now is not None and rsi_prev is not None else None,
+            "volatility": volatility,
+            "ma180": ma180,
+            "ma180_dist_pct": _pct(close - ma180, ma180) if ma180 else None,
+            "year_low": float(yext["y_low"]) if yext.get("y_low") else None,
+            "year_high": float(yext["y_high"]) if yext.get("y_high") else None,
+            "alltime_low": float(ext["at_low"]) if ext.get("at_low") else None,
+            "alltime_high": float(ext["at_high"]) if ext.get("at_high") else None,
+            "circuit_upper": upper, "circuit_lower": lower,
+            "history_days": len(candles),
+            "range_60_pct": range_pct, "sideways_score": sideways_score,
+            "base_low": lo60, "base_high": hi60,
+            "breakout": breakout, "breakdown": breakdown,
+            "support": support, "resistance": resistance,
+            "support_dist_pct": _pct(close - support, support) if support else None,
+            "resistance_dist_pct": _pct(resistance - close, close)
+            if resistance else None,
+        })
+        s = stocks[-1]
+        s["year_low_dist_pct"] = (
+            _pct(close - s["year_low"], s["year_low"]) if s["year_low"] else None)
+        s["year_high_dist_pct"] = (
+            _pct(s["year_high"] - close, close) if s["year_high"] else None)
+        s["alltime_low_dist_pct"] = (
+            _pct(close - s["alltime_low"], s["alltime_low"])
+            if s["alltime_low"] else None)
+        s["alltime_high_dist_pct"] = (
+            _pct(s["alltime_high"] - close, close)
+            if s["alltime_high"] else None)
+
+    adv = sum(1 for s in stocks if s["change_pct"] > 0.05)
+    dec = sum(1 for s in stocks if s["change_pct"] < -0.05)
+    market = {
+        "advances": adv, "declines": dec,
+        "unchanged": len(stocks) - adv - dec,
+        "total_volume": sum(s["volume"] for s in stocks),
+        "total_turnover": sum(s["turnover"] for s in stocks),
+        "avg_change_pct": statistics.mean(
+            [s["change_pct"] for s in stocks]) if stocks else 0,
+        "breadth_ratio": (adv / dec) if dec else float(adv),
+        "stocks_traded": len(stocks),
+    }
+    if adv > dec * 1.5:
+        market["decision"] = _decision(
+            "Broadly Positive", "Buy Watch (selective)",
+            f"{adv} advances vs {dec} declines — buyers controlled the day.",
+            "Breadth can flip fast; still use stop-loss and do not chase circuits.")
+    elif dec > adv * 1.5:
+        market["decision"] = _decision(
+            "Broadly Negative", "Wait / Defensive",
+            f"{dec} declines vs {adv} advances — sellers controlled the day.",
+            "Buying into broad selling needs strong stock-specific confirmation.")
+    else:
+        market["decision"] = _decision(
+            "Mixed / Stock-Specific", "Wait for confirmation",
+            f"{adv} advances vs {dec} declines — no broad direction.",
+            "Index-level view is unclear; trade only clear setups with plans.")
+    return {"latest_date": latest, "stocks": stocks, "market": market}
+
+
+# ---------- Broker features (DB aggregation, cached) ----------
+
+def _broker_dates(limit=30):
+    return list(
+        BrokerDailySummary.objects.values_list("date", flat=True)
+        .distinct().order_by("-date")[:limit]
+    )[::-1]
+
+
+def broker_features():
+    return _stored("phase1-broker", _broker_fingerprint(),
+                   _broker_features_uncached)
+
+
+def precompute_phase1():
+    """Force-refresh both snapshots (called by daily_update)."""
+    cache.clear()
+    snap = _stored("phase1-snapshot", _price_fingerprint(),
+                   _load_snapshot_uncached)
+    broker = _stored("phase1-broker", _broker_fingerprint(),
+                     _broker_features_uncached)
+    for w in TOP_WINDOWS:
+        broker_top_buy_sell(w)
+    return {"stocks": len(snap["stocks"]), "broker_days": broker["days"],
+            "top_windows": len(TOP_WINDOWS)}
+
+
+def _broker_features_uncached():
+    dates = _broker_dates(30)
+    if not dates:
+        return {"latest_date": None, "days": 0, "favorite": [],
+                "top_buyers": [], "top_sellers": [], "entry": [], "exit": []}
+    latest = dates[-1]
+    # Broker Favorite: broker-client pairs with persistent 30D net buying.
+    fav_rows = (
+        BrokerDailySummary.objects.filter(date__gte=dates[0], date__lte=latest)
+        .values("company__symbol", "broker__code", "broker__name")
+        .annotate(
+            net=Sum("net_quantity"), buy=Sum("buy_quantity"),
+            sell=Sum("sell_quantity"),
+            buy_days=Sum(Case(When(net_quantity__gt=0, then=1), default=0,
+                              output_field=IntegerField())),
+            active_days=Count("id"),
+        )
+        .filter(net__gt=0, buy_days__gte=max(3, len(dates) // 3))
+        .order_by("-net")[:30]
+    )
+    favorite = [{
+        "symbol": r["company__symbol"], "broker": r["broker__code"],
+        "broker_name": r["broker__name"] or "", "net": r["net"],
+        "buy": r["buy"], "sell": r["sell"],
+        "buy_days": r["buy_days"], "active_days": r["active_days"],
+        "decision": _decision(
+            "Persistent Net Buying", "Watch — confirm price structure",
+            f"Clients via broker {r['broker__code']} net bought "
+            f"{r['net']:,} kitta on {r['buy_days']} of {r['active_days']} days.",
+            "Broker flow is clients, not proof of holding; check fake-flow/bulk."),
+    } for r in fav_rows]
+    # Top Buy/Sell brokers on latest stored day.
+    day_rows = (
+        BrokerDailySummary.objects.filter(date=latest)
+        .values("broker__code", "broker__name")
+        .annotate(buy=Sum("buy_quantity"), sell=Sum("sell_quantity"),
+                  net=Sum("net_quantity"), buy_amt=Sum("buy_amount"),
+                  sell_amt=Sum("sell_amount"))
+    )
+    day = [{
+        "broker": r["broker__code"], "broker_name": r["broker__name"] or "",
+        "buy": r["buy"] or 0, "sell": r["sell"] or 0, "net": r["net"] or 0,
+        "buy_amount": float(r["buy_amt"] or 0),
+        "sell_amount": float(r["sell_amt"] or 0),
+    } for r in day_rows]
+    # Copies: same broker can be in both lists; shared dicts let the
+    # selling verdict overwrite the buying verdict (Alex screenshot bug).
+    top_buyers = [dict(r) for r in
+                  sorted(day, key=lambda x: x["buy"], reverse=True)[:15]]
+    top_sellers = [dict(r) for r in
+                   sorted(day, key=lambda x: x["sell"], reverse=True)[:15]]
+    for r in top_buyers:
+        r["decision"] = _decision(
+            "Heaviest Buying", "Observe — not a buy signal alone",
+            f"Broker {r['broker']} clients bought {r['buy']:,} kitta today.",
+            "One day of flow can be bulk/cross; confirm persistence.")
+    for r in top_sellers:
+        r["decision"] = _decision(
+            "Heaviest Selling", "Caution on their heavy stocks",
+            f"Broker {r['broker']} clients sold {r['sell']:,} kitta today.",
+            "Selling may be profit booking, not distribution; check price effect.")
+    # Entry/Exit: last 5D vs prior 25D, one conditional aggregation;
+    # filtering + limiting in DB, never all pairs into Python.
+    entry, exit_rows = [], []
+    if len(dates) >= 10:
+        recent_from = dates[-5]
+        base = (
+            BrokerDailySummary.objects.filter(
+                date__gte=dates[0], date__lte=latest)
+            .values("company__symbol", "broker__code")
+            .annotate(
+                net_5d=Sum(Case(When(date__gte=recent_from,
+                                      then="net_quantity"), default=0,
+                                 output_field=IntegerField())),
+                net_prior=Sum(Case(When(date__lt=recent_from,
+                                         then="net_quantity"), default=0,
+                                    output_field=IntegerField())),
+            )
+        )
+        entry = [{"symbol": r["company__symbol"], "broker": r["broker__code"],
+                  "net_5d": r["net_5d"], "net_prior": r["net_prior"]}
+                 for r in base.filter(net_5d__gte=1000, net_prior__lte=0)
+                 .order_by("-net_5d")[:30]]
+        exit_rows = [{"symbol": r["company__symbol"],
+                      "broker": r["broker__code"],
+                      "net_5d": r["net_5d"], "net_prior": r["net_prior"]}
+                     for r in base.filter(net_5d__lte=-1000, net_prior__gt=0)
+                     .order_by("net_5d")[:30]]
+        for r in entry:
+            r["decision"] = _decision(
+                "Broker Entry", "Buy Watch — confirm breakout/support",
+                f"Broker {r['broker']} clients turned net buyers of "
+                f"{r['symbol']} (+{r['net_5d']:,} in 5D after "
+                f"{r['net_prior']:+,} before).",
+                "New flow can be one bulk client; verify contracts/volume.")
+        for r in exit_rows:
+            r["decision"] = _decision(
+                "Broker Exit Warning", "Avoid / Reduce Watch",
+                f"Broker {r['broker']} clients flipped to net selling "
+                f"{r['symbol']} ({r['net_5d']:,} in 5D after "
+                f"+{r['net_prior']:,} accumulation).",
+                "Exit after accumulation often precedes weakness; check support.")
+    return {"latest_date": latest, "days": len(dates), "favorite": favorite,
+            "top_buyers": top_buyers, "top_sellers": top_sellers,
+            "entry": entry, "exit": exit_rows}
+
+
+# ---------- Broker Top Buy/Sell with windows + top stocks ----------
+TOP_WINDOWS = [1, 2, 5, 7, 30, 50, 100, 200, 300, 360]
+
+
+def _exclude_mutual_funds(qs):
+    """Drop mutual-fund stocks (Alex: they must not appear here).
+
+    Identified from stored company data only: sector mentioning
+    mutual fund, or a fund name. Ordinary companies are untouched.
+    """
+    return qs.exclude(
+        Q(company__sector__icontains="mutual")
+        | Q(company__name__icontains="mutual fund")
+        | Q(company__name__icontains=" fund")
+        | Q(company__name__iendswith="fund"))
+
+
+def _net_fields(row):
+    row["net_label"] = "Net Buy" if row["net"] >= 0 else "Net Sell"
+    row["net_abs"] = abs(row["net"])
+    return row
+
+
+def _top_verdict(row, side, window_label):
+    net = row["net"]
+    why = (f"{window_label}: {row['buy']:,} units bought, "
+           f"{row['sell']:,} units sold, {row['net_label'].lower()} "
+           f"{row['net_abs']:,} units.")
+    risk = "Confirm price, volume and support before entry."
+    if side == "buy":
+        if net > 0:
+            return _decision("Net Buying", "Review top bought stocks", why, risk)
+        return _decision("Heavy Buying, Net Selling", "Caution", why, risk)
+    if net < 0:
+        return _decision("Net Selling", "Caution on top sold stocks", why, risk)
+    return _decision("Heavy Selling, Net Buying",
+                     "Review top bought stocks", why, risk)
+
+
+def broker_top_buy_sell(window=1):
+    """Top buying/selling brokers for a trading-day window, precomputed."""
+    if window not in TOP_WINDOWS:
+        window = 1
+    # v3: professional English layout, side-specific stock lists;
+    # old snapshots must not serve the previous payload.
+    return _stored(f"broker-top-v3-{window}", _broker_fingerprint(),
+                   lambda: _broker_top_uncached(window))
+
+
+def _broker_top_uncached(window):
+    dates = _broker_dates(360)
+    stored_days = BrokerDailySummary.objects.values("date").distinct().count()
+    if not dates:
+        return {"window": window, "actual_days": 0, "stored_days": 0,
+                "latest_date": None, "from_date": None,
+                "top_buyers": [], "top_sellers": [], "decision": None}
+    actual = min(window, len(dates))
+    from_date, latest = dates[-actual], dates[-1]
+    label = f"{actual} trading day" + ("s" if actual != 1 else "")
+    base = _exclude_mutual_funds(BrokerDailySummary.objects.filter(
+        date__gte=from_date, date__lte=latest))
+    totals = list(base.values("broker_id", "broker__code", "broker__name")
+                  .annotate(buy=Sum("buy_quantity"),
+                            sell=Sum("sell_quantity"),
+                            net=Sum("net_quantity")))
+    def _row(r):
+        return _net_fields({"broker": r["broker__code"],
+                "broker_name": r["broker__name"] or "",
+                "buy": r["buy"] or 0, "sell": r["sell"] or 0,
+                "net": r["net"] or 0})
+    top_buyers = [_row(r) for r in
+                  sorted(totals, key=lambda x: x["buy"] or 0,
+                         reverse=True)[:15]]
+    top_sellers = [_row(r) for r in
+                   sorted(totals, key=lambda x: x["sell"] or 0,
+                          reverse=True)[:15]]
+    # Top-5 bought/sold stocks per listed broker: ONE grouped query for
+    # the union of listed brokers (<=30), filtered in DB.
+    codes = {r["broker"] for r in top_buyers + top_sellers}
+    per_stock = defaultdict(list)
+    if codes:
+        for r in (base.filter(broker__code__in=codes)
+                  .values("broker__code", "company__symbol",
+                          "company__name")
+                  .annotate(buy=Sum("buy_quantity"),
+                            sell=Sum("sell_quantity"),
+                            net=Sum("net_quantity"))):
+            per_stock[r["broker__code"]].append(_net_fields({
+                "symbol": r["company__symbol"],
+                "name": r["company__name"] or "",
+                "buy": r["buy"] or 0, "sell": r["sell"] or 0,
+                "net": r["net"] or 0}))
+    for rows, side in ((top_buyers, "buy"), (top_sellers, "sell")):
+        for row in rows:
+            stocks = per_stock.get(row["broker"], [])
+            if side == "buy":
+                row["top_bought"] = sorted(
+                    stocks, key=lambda x: x["buy"], reverse=True)[:5]
+                row["top_sold"] = []
+            else:
+                row["top_bought"] = []
+                row["top_sold"] = sorted(
+                    stocks, key=lambda x: x["sell"], reverse=True)[:5]
+            row["decision"] = _top_verdict(row, side, label)
+    # Decision card: short window vs long window for the same top brokers.
+    decision = _top_decision(window, dates, codes, top_buyers, top_sellers)
+    return {"window": window, "actual_days": actual,
+            "stored_days": stored_days, "latest_date": latest,
+            "from_date": from_date, "top_buyers": top_buyers,
+            "top_sellers": top_sellers, "decision": decision}
+
+
+def _top_decision(window, dates, codes, top_buyers, top_sellers):
+    if not codes or not top_buyers:
+        return None
+    short_n = min(window, 7, len(dates))
+    long_n = min(100, len(dates))
+    def _net(n):
+        rows = (_exclude_mutual_funds(BrokerDailySummary.objects.filter(
+                    broker__code__in=codes,
+                    date__gte=dates[-n], date__lte=dates[-1]))
+                .aggregate(net=Sum("net_quantity")))
+        return rows["net"] or 0
+    short_net, long_net = _net(short_n), _net(long_n)
+    top = top_buyers[0]
+    risk = "Confirm price, volume and support before entry."
+    if short_net > 0 and long_net > 0:
+        verdict, action = "Accumulation Continuing", "Buy Watch"
+        why = (f"Top brokers: net buy {short_net:,} units ({short_n}D) "
+               f"and {long_net:,} units ({long_n}D). "
+               f"Broker {top['broker']} leads buying.")
+    elif short_net > 0:
+        verdict, action = "Fresh Buying After Distribution", "Watch"
+        why = (f"Top brokers: net buy {short_net:,} units ({short_n}D) "
+               f"against net sell {abs(long_net):,} units ({long_n}D). "
+               "Confirmation is still required.")
+    elif long_net > 0:
+        verdict, action = "Profit Booking Warning", "Caution"
+        why = (f"Top brokers: net buy {long_net:,} units ({long_n}D), "
+               f"but net sell {abs(short_net):,} units ({short_n}D).")
+    else:
+        verdict, action = "Distribution Continuing", "Avoid / Wait"
+        why = (f"Top brokers: net sell {abs(short_net):,} units "
+               f"({short_n}D) and {abs(long_net):,} units ({long_n}D).")
+    return _decision(verdict, action, why, risk)
+
+
+def broker_detail(code, window=1):
+    """One broker across all windows; snapshot-cached, MF excluded."""
+    broker = Broker.objects.filter(code=str(code)).first()
+    if broker is None:
+        return None
+    if window not in TOP_WINDOWS:
+        window = 1
+    return _stored(f"broker-detail-v1-{broker.code}-{window}",
+                   _broker_fingerprint(),
+                   lambda: _broker_detail_uncached(broker, window))
+
+
+def _broker_detail_uncached(broker, window):
+    dates = _broker_dates(360)
+    stored_days = BrokerDailySummary.objects.values("date").distinct().count()
+    if not dates:
+        return {"broker": broker.code, "broker_name": broker.name or "",
+                "window": window, "actual_days": 0,
+                "stored_days": 0, "latest_date": None, "from_date": None,
+                "windows": [], "top_bought": [], "top_sold": []}
+    actual = min(window, len(dates))
+    from_date, latest = dates[-actual], dates[-1]
+    base = _exclude_mutual_funds(BrokerDailySummary.objects.filter(
+        broker=broker, date__gte=dates[0], date__lte=latest))
+    # One conditional aggregation for every window total.
+    agg = {}
+    for w in TOP_WINDOWS:
+        start = dates[-min(w, len(dates))]
+        for field, col in (("buy", "buy_quantity"),
+                           ("sell", "sell_quantity"),
+                           ("net", "net_quantity")):
+            agg[f"{field}_{w}"] = Sum(
+                Case(When(date__gte=start, then=col), default=0,
+                     output_field=IntegerField()))
+    totals = base.aggregate(**agg)
+    windows = []
+    for w in TOP_WINDOWS:
+        row = _net_fields({
+            "days": w, "actual_days": min(w, len(dates)),
+            "buy": totals[f"buy_{w}"] or 0,
+            "sell": totals[f"sell_{w}"] or 0,
+            "net": totals[f"net_{w}"] or 0})
+        windows.append(row)
+    selected = next(r for r in windows if r["days"] == window)
+    stocks = [_net_fields({
+        "symbol": r["company__symbol"], "name": r["company__name"] or "",
+        "buy": r["buy"] or 0, "sell": r["sell"] or 0,
+        "net": r["net"] or 0})
+        for r in (base.filter(date__gte=from_date)
+                  .values("company__symbol", "company__name")
+                  .annotate(buy=Sum("buy_quantity"),
+                            sell=Sum("sell_quantity"),
+                            net=Sum("net_quantity")))]
+    return {"broker": broker.code, "broker_name": broker.name or "",
+            "window": window, "actual_days": actual,
+            "stored_days": stored_days, "latest_date": latest,
+            "from_date": from_date, "selected": selected,
+            "windows": windows,
+            "top_bought": sorted(stocks, key=lambda x: x["buy"],
+                                 reverse=True)[:10],
+            "top_sold": sorted(stocks, key=lambda x: x["sell"],
+                               reverse=True)[:10]}
+
+
+# ---------- Page definitions ----------
+
+def _stock_rows(stocks, predicate, sort_key, reverse=False, limit=40):
+    rows = [s for s in stocks if predicate(s)]
+    rows.sort(key=sort_key, reverse=reverse)
+    return rows[:limit]
+
+
+def _near_low_decision(s, label):
+    if s["change_pct"] > 0 and (s["volume_ratio"] or 0) >= 1.5:
+        return _decision("Near Low + Reversal Interest", "Buy Watch",
+                         f"Only {s[label]:.1f}% above the low with green close "
+                         f"and {s['volume_ratio']:.1f}x volume.",
+                         "Near-low stocks can fall further; stop below the low.")
+    return _decision("Near Low — No Confirmation Yet", "Wait",
+                     f"Only {s[label]:.1f}% above the low; cheap is not a signal.",
+                     "Falling knife risk until reversal candle + volume confirm.")
+
+
+def _near_high_decision(s, label):
+    if (s["volume_ratio"] or 0) >= 1.5 and s["change_pct"] > 0:
+        return _decision("Near High + Momentum", "Buy Watch on breakout/retest",
+                         f"Only {s[label]:.1f}% below the high with "
+                         f"{s['volume_ratio']:.1f}x volume.",
+                         "Do not chase extended candles; wait for retest.")
+    return _decision("Near High — Extended", "Wait / Avoid chasing",
+                     f"Only {s[label]:.1f}% below the high without volume push.",
+                     "Resistance rejection risk is high near highs.")
+
+
+PAGES = {}
+
+
+def _page(slug, title, category, description, builder):
+    PAGES[slug] = {"slug": slug, "title": title, "category": category,
+                   "description": description, "builder": builder}
+
+
+def _sections_market(snap, broker):
+    m = snap["market"]
+    stocks = snap["stocks"]
+    return [
+        {"title": "Market Breadth", "kind": "market", "rows": [m]},
+        {"title": "Top Turnover", "kind": "stock",
+         "rows": _stock_rows(stocks, lambda s: s["turnover"] > 0,
+                             lambda s: s["turnover"], True, 10)},
+        {"title": "Top Volume", "kind": "stock",
+         "rows": _stock_rows(stocks, lambda s: s["volume"] > 0,
+                             lambda s: s["volume"], True, 10)},
+    ]
+
+
+def _sections_toppers(snap, broker):
+    stocks = snap["stocks"]
+    return [
+        {"title": "Top Gainers", "kind": "stock",
+         "rows": _stock_rows(stocks, lambda s: s["change_pct"] > 0,
+                             lambda s: s["change_pct"], True, 15)},
+        {"title": "Top Losers", "kind": "stock",
+         "rows": _stock_rows(stocks, lambda s: s["change_pct"] < 0,
+                             lambda s: s["change_pct"], False, 15)},
+        {"title": "Top Turnover", "kind": "stock",
+         "rows": _stock_rows(stocks, lambda s: s["turnover"] > 0,
+                             lambda s: s["turnover"], True, 15)},
+        {"title": "Top Volume", "kind": "stock",
+         "rows": _stock_rows(stocks, lambda s: s["volume"] > 0,
+                             lambda s: s["volume"], True, 15)},
+    ]
+
+
+def _generic_stock_page(predicate, sort_key, reverse, decision_fn):
+    def builder(snap, broker):
+        rows = _stock_rows(snap["stocks"], predicate, sort_key, reverse)
+        out = []
+        for s in rows:
+            row = dict(s)
+            row["decision"] = decision_fn(s)
+            out.append(row)
+        return [{"title": "Stocks", "kind": "stock", "rows": out}]
+    return builder
+
+
+_page("market", "Market Overview", "Market Information",
+      "After-close breadth, turnover and volume. Verdict first, data below.",
+      _sections_market)
+_page("market-toppers", "Market Toppers", "Market Information",
+      "Top gainers, losers, turnover and volume of the latest stored day.",
+      _sections_toppers)
+_page("top-gainers-losers", "Top Gainers / Losers", "Market Information",
+      "Biggest movers. Circuit movers need next-day confirmation, not chasing.",
+      lambda snap, broker: _sections_toppers(snap, broker)[:2])
+_page("near-1y-low", "Near 1 Year Low", "Premium Services",
+      "Within 10% of 52-week low. Cheap alone is not a buy signal.",
+      _generic_stock_page(
+          lambda s: s["year_low_dist_pct"] is not None
+          and s["year_low_dist_pct"] <= 10,
+          lambda s: s["year_low_dist_pct"], False,
+          lambda s: _near_low_decision(s, "year_low_dist_pct")))
+_page("near-1y-high", "Near 1 Year High", "Premium Services",
+      "Within 10% of 52-week high. Momentum or resistance — volume decides.",
+      _generic_stock_page(
+          lambda s: s["year_high_dist_pct"] is not None
+          and s["year_high_dist_pct"] <= 10,
+          lambda s: s["year_high_dist_pct"], False,
+          lambda s: _near_high_decision(s, "year_high_dist_pct")))
+_page("near-alltime-low", "Near All-Time Low", "Premium Services",
+      "Within 15% of all-time low in stored history.",
+      _generic_stock_page(
+          lambda s: s["alltime_low_dist_pct"] is not None
+          and s["alltime_low_dist_pct"] <= 15,
+          lambda s: s["alltime_low_dist_pct"], False,
+          lambda s: _near_low_decision(s, "alltime_low_dist_pct")))
+_page("near-alltime-high", "Near All-Time High", "Premium Services",
+      "Within 15% of all-time high in stored history. No overhead supply if it breaks.",
+      _generic_stock_page(
+          lambda s: s["alltime_high_dist_pct"] is not None
+          and s["alltime_high_dist_pct"] <= 15,
+          lambda s: s["alltime_high_dist_pct"], False,
+          lambda s: _near_high_decision(s, "alltime_high_dist_pct")))
+_page("below-180d-average", "Below 180-Day Average", "Premium Services",
+      "Close below 180-day average: long-term trend weak or value zone — structure decides.",
+      _generic_stock_page(
+          lambda s: s["ma180_dist_pct"] is not None and s["ma180_dist_pct"] < 0,
+          lambda s: s["ma180_dist_pct"], False,
+          lambda s: _decision(
+              "Below Long-Term Average",
+              "Buy Watch only at support + reversal" if s["ma180_dist_pct"] > -15
+              else "Avoid / Wait — deep downtrend",
+              f"Trading {abs(s['ma180_dist_pct']):.1f}% below 180D average "
+              f"Rs.{s['ma180']:.0f}.",
+              "Below-average stocks can stay weak for months; need base + trigger.")))
+_page("unusual-volume", "Unusual Volume", "Premium Services",
+      "Volume at least 2x the 20-day average. Direction of close matters.",
+      _generic_stock_page(
+          lambda s: s["volume_ratio"] >= 2 and s["volume"] >= 1000,
+          lambda s: s["volume_ratio"], True,
+          lambda s: _decision(
+              "Unusual Volume — Buying" if s["change_pct"] > 0
+              else "Unusual Volume — Selling/Distribution Risk",
+              "Buy Watch — confirm breakout" if s["change_pct"] > 0
+              else "Avoid / Exit Watch",
+              f"{s['volume_ratio']:.1f}x normal volume with "
+              f"{s['change_pct']:+.1f}% close.",
+              "Bulk/cross contracts can fake volume; verify in Broker Zone.")))
+_page("stock-volatility", "Stock Volatility", "Premium Services",
+      "Annualised volatility from 20-day returns. High volatility = smaller position.",
+      _generic_stock_page(
+          lambda s: s["volatility"] is not None,
+          lambda s: s["volatility"], True,
+          lambda s: _decision(
+              "Very High Volatility" if s["volatility"] >= 80 else
+              "High Volatility" if s["volatility"] >= 50 else "Moderate Volatility",
+              "Trade small / wide stop" if s["volatility"] >= 50 else "Normal size with plan",
+              f"Volatility {s['volatility']:.0f}% annualised.",
+              "High volatility hits stop-loss easily; size position accordingly.")))
+_page("circuit-counts", "Circuit Counts", "Premium Services",
+      f"Upper/lower near-circuit closes (>= {CIRCUIT_PCT}%) in last ~260 trading days.",
+      _generic_stock_page(
+          lambda s: s["circuit_upper"] + s["circuit_lower"] > 0,
+          lambda s: s["circuit_upper"] + s["circuit_lower"], True,
+          lambda s: _decision(
+              "Circuit-Prone Stock",
+              "Avoid chasing; buy only planned pullback",
+              f"{s['circuit_upper']} upper + {s['circuit_lower']} lower "
+              "near-circuits in ~260 days.",
+              "Circuit stocks gap and lock; exit can become impossible.")))
+_page("rsi-screener", "RSI Screener", "Premium Services",
+      "RSI(14) oversold, overbought and rising-momentum lists.",
+      lambda snap, broker: [
+          {"title": "Oversold RSI < 30", "kind": "stock", "rows": [
+              dict(s, decision=_decision(
+                  "Oversold", "Buy Watch only with reversal confirmation",
+                  f"RSI {s['rsi']:.0f}. Oversold can stay oversold in downtrend.",
+                  "Wait for green candle/volume; stop below recent low."))
+              for s in _stock_rows(
+                  snap["stocks"],
+                  lambda s: s["rsi"] is not None and s["rsi"] < 30,
+                  lambda s: s["rsi"])]},
+          {"title": "Overbought RSI > 70", "kind": "stock", "rows": [
+              dict(s, decision=_decision(
+                  "Overbought", "Avoid chasing / Profit-book Watch",
+                  f"RSI {s['rsi']:.0f}. Momentum strong but extended.",
+                  "Pullback risk high; holders trail stop-loss."))
+              for s in _stock_rows(
+                  snap["stocks"],
+                  lambda s: s["rsi"] is not None and s["rsi"] > 70,
+                  lambda s: s["rsi"], True)]},
+          {"title": "RSI Rising (momentum building)", "kind": "stock", "rows": [
+              dict(s, decision=_decision(
+                  "Momentum Building", "Buy Watch on pullback/breakout",
+                  f"RSI {s['rsi']:.0f}, up {s['rsi_trend']:.0f} points in 5 days.",
+                  "Confirm with volume and structure; RSI alone is not a signal."))
+              for s in _stock_rows(
+                  snap["stocks"],
+                  lambda s: s["rsi"] is not None and 50 <= s["rsi"] <= 70
+                  and (s["rsi_trend"] or 0) >= 8,
+                  lambda s: s["rsi_trend"], True)]},
+      ])
+_page("support-resistance", "Support / Resistance Table", "Premium Services",
+      "Nearest calculated support/resistance zones and distance from close.",
+      _generic_stock_page(
+          lambda s: s["support"] or s["resistance"],
+          lambda s: min(
+              s["support_dist_pct"] if s["support_dist_pct"] is not None else 999,
+              s["resistance_dist_pct"]
+              if s["resistance_dist_pct"] is not None else 999),
+          False,
+          lambda s: _decision(
+              "Near Support" if (s["support_dist_pct"] or 999) <= 3 else
+              "Near Resistance" if (s["resistance_dist_pct"] or 999) <= 3
+              else "Mid-Range",
+              "Buy Watch at support with reversal"
+              if (s["support_dist_pct"] or 999) <= 3 else
+              "Wait — resistance overhead"
+              if (s["resistance_dist_pct"] or 999) <= 3 else "Wait",
+              f"Support Rs.{s['support']:.0f} / Resistance "
+              f"Rs.{s['resistance']:.0f}." if s["support"] and s["resistance"]
+              else "One-sided levels only from stored history.",
+              "Levels are zones, not exact prices; close below support invalidates.")))
+_page("sideways-detector", "Sideways Stock Detector", "Premium Services",
+      "Tight 60-day bases. Sideways + accumulation + breakout volume is the setup.",
+      _generic_stock_page(
+          lambda s: s["sideways_score"] is not None and s["sideways_score"] >= 55,
+          lambda s: s["sideways_score"], True,
+          lambda s: _decision(
+              "Sideways Base", "Buy Watch — breakout above base high",
+              f"60D range Rs.{s['base_low']:.0f}–{s['base_high']:.0f} "
+              f"({s['range_60_pct']:.0f}%), score {s['sideways_score']}.",
+              "Bases can break down; stop below base low, no entry mid-base chase.")))
+_page("breakout-breakdown", "Breakout / Breakdown Stocks", "Premium Services",
+      "Close beyond prior 60-day high/low. Volume confirms or rejects.",
+      lambda snap, broker: [
+          {"title": "Breakouts (close > prior 60D high)", "kind": "stock",
+           "rows": [dict(s, decision=_decision(
+               "Breakout" + (" Confirmed by Volume"
+                             if s["volume_ratio"] >= 1.5 else " — Weak Volume"),
+               "Buy Watch on retest" if s["volume_ratio"] >= 1.5
+               else "Wait — false breakout risk",
+               f"Closed Rs.{s['close']:.0f} above 60D high, "
+               f"{s['volume_ratio']:.1f}x volume.",
+               "Do not chase far above breakout; invalidation below breakout level."))
+               for s in _stock_rows(snap["stocks"], lambda s: s["breakout"],
+                                    lambda s: s["volume_ratio"], True)]},
+          {"title": "Breakdowns (close < prior 60D low)", "kind": "stock",
+           "rows": [dict(s, decision=_decision(
+               "Breakdown", "Avoid / Exit Watch",
+               f"Closed Rs.{s['close']:.0f} below 60D low, "
+               f"{s['volume_ratio']:.1f}x volume.",
+               "Catching falling stocks needs a new base first."))
+               for s in _stock_rows(snap["stocks"], lambda s: s["breakdown"],
+                                    lambda s: s["volume_ratio"], True)]},
+      ])
+_page("broker-favorite", "Broker Favorite", "Broker Zone",
+      "Broker-client pairs with persistent net buying over stored 30 days.",
+      lambda snap, broker: [{"title": "Persistent Net Buying (30D)",
+                             "kind": "broker_stock",
+                             "rows": broker["favorite"]}])
+_page("broker-top-buy-sell", "Broker Top Buy / Sell", "Broker Zone",
+      "",
+      lambda snap, broker: [
+          {"title": f"Top Buying Brokers ({broker['top']['actual_days']}D)",
+           "kind": "broker_day", "side": "left",
+           "rows": broker["top"]["top_buyers"]},
+          {"title": f"Top Selling Brokers ({broker['top']['actual_days']}D)",
+           "kind": "broker_day", "side": "right",
+           "rows": broker["top"]["top_sellers"]}])
+_page("broker-entry-exit", "Broker Entry / Exit", "Broker Zone",
+      "Broker-client flow flipping direction: last 5D vs prior 25D.",
+      lambda snap, broker: [
+          {"title": "Broker Entry (new net buying)", "kind": "broker_stock",
+           "rows": broker["entry"]},
+          {"title": "Broker Exit (accumulation flipping to selling)",
+           "kind": "broker_stock", "rows": broker["exit"]}])
+
+MENU = [
+    ("Market Information", [
+        ("Market Overview", "market"), ("Market Toppers", "market-toppers"),
+        ("Top Gainers / Losers", "top-gainers-losers"),
+    ]),
+    ("Broker Zone", [
+        ("Accumulation / Distribution", None),  # existing broker_zone
+        ("Broker Favorite", "broker-favorite"),
+        ("Broker HeatMap", "broker-heatmap-existing"),
+        ("Broker Top Buy / Sell", "broker-top-buy-sell"),
+        ("Broker Entry / Exit", "broker-entry-exit"),
+    ]),
+    ("Premium Services", [
+        ("Near 1 Year Low", "near-1y-low"),
+        ("Near 1 Year High", "near-1y-high"),
+        ("Near All-Time Low", "near-alltime-low"),
+        ("Near All-Time High", "near-alltime-high"),
+        ("Below 180-Day Average", "below-180d-average"),
+        ("Unusual Volume", "unusual-volume"),
+        ("Stock Volatility", "stock-volatility"),
+        ("Circuit Counts", "circuit-counts"),
+        ("RSI Screener", "rsi-screener"),
+        ("Support / Resistance Table", "support-resistance"),
+        ("Sideways Detector", "sideways-detector"),
+        ("Breakout / Breakdown", "breakout-breakdown"),
+    ]),
+]
+
+
+def phase1_page(slug, window=1):
+    page = PAGES.get(slug)
+    if not page:
+        return None
+    # Stock pages never touch broker tables and vice versa: the old code
+    # ran BOTH heavy scans on every one of the 18 pages.
+    needs_broker = page["category"] == "Broker Zone"
+    snap = ({"latest_date": None, "stocks": [], "market": {}}
+            if needs_broker else load_snapshot())
+    broker = (broker_features() if needs_broker else
+              {"latest_date": None, "days": 0, "favorite": [],
+               "top_buyers": [], "top_sellers": [], "entry": [], "exit": []})
+    windows = None
+    if slug == "broker-top-buy-sell":
+        broker = dict(broker)
+        broker["top"] = broker_top_buy_sell(window)
+        windows = [{"days": w, "active": w == broker["top"]["window"],
+                    "capped": w > broker["top"]["stored_days"]}
+                   for w in TOP_WINDOWS]
+    sections = page["builder"](snap, broker)
+    # Page-level decision: first row decision or market decision.
+    page_decision = snap["market"].get("decision")
+    if slug == "broker-top-buy-sell" and broker.get("top", {}).get("decision"):
+        page_decision = broker["top"]["decision"]
+    for section in sections if slug != "broker-top-buy-sell" else []:
+        for row in section["rows"]:
+            if isinstance(row, dict) and row.get("decision"):
+                page_decision = row["decision"]
+                break
+        else:
+            continue
+        break
+    return {
+        "page": page, "sections": sections,
+        "latest_date": snap["latest_date"] or broker["latest_date"],
+        "broker_date": broker["latest_date"], "broker_days": broker["days"],
+        "market": snap["market"], "page_decision": page_decision,
+        "menu": MENU, "windows": windows,
+        "top": broker.get("top") if needs_broker else None,
+    }
