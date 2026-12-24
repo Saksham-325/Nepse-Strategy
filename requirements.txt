@@ -12,3 +12,4 @@ typing_extensions==4.16.0
 tzdata==2026.6
 wasmtime==51.0.0
 pyarrow>=17.0
+psycopg[binary]>=3.2,<4

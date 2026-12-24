@@ -5,7 +5,6 @@
       "src": "api/index.py",
       "use": "@vercel/python",
       "config": {
-        "includeFiles": "db.sqlite3",
         "maxLambdaSize": "250mb"
       }
     }

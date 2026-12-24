@@ -6,3 +6,8 @@ db.sqlite3
 .env
 staticfiles/
 data_cache/
+*.sqlite3
+*.sqlite3-journal
+*.py[cod]
+*.dump
+data-transfer*.json

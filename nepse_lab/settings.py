@@ -12,6 +12,7 @@ https://docs.djangoproject.com/en/5.2/ref/settings/
 
 from pathlib import Path
 import os
+from urllib.parse import parse_qsl, unquote, urlparse
 # Build paths inside the project like this: BASE_DIR / 'subdir'.
 BASE_DIR = Path(__file__).resolve().parent.parent
 
@@ -72,12 +73,56 @@ WSGI_APPLICATION = 'nepse_lab.wsgi.application'
 # Database
 # https://docs.djangoproject.com/en/5.2/ref/settings/#databases
 
-DATABASES = {
-    'default': {
-        'ENGINE': 'django.db.backends.sqlite3',
-        'NAME': BASE_DIR / 'db.sqlite3',
+def database_config_from_url(url):
+    """Parse a Postgres URL (Neon/Vercel) into a Django database dict.
+
+    Vercel's Neon integration may expose DATABASE_URL and/or
+    POSTGRES_URL. The URL itself is a secret: it is only read from the
+    environment and never printed or committed.
+    """
+    parsed = urlparse(url)
+    if parsed.scheme not in {"postgres", "postgresql"}:
+        raise ValueError("DATABASE_URL/POSTGRES_URL must be a Postgres URL")
+    query = dict(parse_qsl(parsed.query))
+    options = {}
+    # Neon requires TLS. Honour an explicit sslmode, otherwise require it
+    # for remote hosts; local Postgres stays usable for development.
+    sslmode = query.get("sslmode")
+    if sslmode:
+        options["sslmode"] = sslmode
+    elif parsed.hostname not in {"localhost", "127.0.0.1", "::1"}:
+        options["sslmode"] = "require"
+    if query.get("connect_timeout"):
+        options["connect_timeout"] = int(query["connect_timeout"])
+    else:
+        options["connect_timeout"] = 10
+    return {
+        "ENGINE": "django.db.backends.postgresql",
+        "NAME": unquote(parsed.path.lstrip("/")),
+        "USER": unquote(parsed.username or ""),
+        "PASSWORD": unquote(parsed.password or ""),
+        "HOST": parsed.hostname or "",
+        "PORT": str(parsed.port or 5432),
+        "OPTIONS": options,
+        # Serverless-safe: do not hold connections between invocations,
+        # and avoid server-side cursors through Neon's pooler.
+        "CONN_MAX_AGE": 0,
+        "DISABLE_SERVER_SIDE_CURSORS": True,
     }
-}
+
+
+def default_database_config(environ=None):
+    environ = os.environ if environ is None else environ
+    url = environ.get("DATABASE_URL") or environ.get("POSTGRES_URL")
+    if url:
+        return database_config_from_url(url)
+    return {
+        "ENGINE": "django.db.backends.sqlite3",
+        "NAME": BASE_DIR / "db.sqlite3",
+    }
+
+
+DATABASES = {"default": default_database_config()}
 
 
 # Password validation
