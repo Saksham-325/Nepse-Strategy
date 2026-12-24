@@ -33,38 +33,64 @@ already-committed cache files once:
 git rm -r --cached --ignore-unmatch market/__pycache__ nepse_lab/__pycache__
 ```
 
-## 3. Copy local data to Neon (from the laptop)
+## 3. Compact Neon, then copy the remaining data (one time)
 
-Copy the Neon connection string from Vercel/Neon into a PowerShell
-environment variable in the same terminal. Do not send it to anyone.
+The server (Neon) is the master database; the laptop copy is only a
+one-time source. Full broker history (223 trading days, 2.83M rows)
+does not fit Neon free 1 GB in the original schema (~427
+bytes/broker row, ~1.35 GB with prices) because of redundant indexes
+and bigint columns. Compaction keeps every row and brings it to
+~217 bytes/broker row (~700 MB total with prices):
+
+1. In Neon, create a backup branch first (Branches -> Create branch,
+   name `backup-before-compact`). Delete it after verification to
+   save storage.
+2. In the same terminal where `TARGET_DATABASE_URL` is set:
 
 ```powershell
-$env:TARGET_DATABASE_URL = "PASTE_NEON_CONNECTION_STRING_HERE"
-python manage.py transfer_to_neon --dry-run
-python manage.py transfer_to_neon --migrate
+python manage.py compact_neon
+python manage.py compact_neon --yes
+python manage.py transfer_to_neon
+python manage.py transfer_to_neon --verify
 ```
 
-The transfer is chunked and resumable: if it stops, run the same
-command again. It copies companies, prices, brokers, broker
-summaries, predictions, holdings, events and snapshots. It does not
-copy users/sessions.
+`compact_neon` drops redundant indexes, shrinks id/quantity columns
+to int, adds one slim `(date, broker)` quantity index, and checks
+row counts before/after. `transfer_to_neon` then copies only the
+rows Neon is missing (the newest broker days and the small tables).
+`--verify` must print `VERIFY OK` with matching counts and the full
+broker date range. Do not delete the local database before that,
+and keep the Neon backup branch until the live site is checked.
 
-Note: 2.8M broker-summary rows on a free Neon plan may exceed free
-storage. If Neon rejects rows for storage, transfer a shorter broker
-history first and upgrade/reduce later; prices and recent broker data
-are the priority for the live site.
+Growth warning: each trading day adds ~12,700 broker rows
+(~2.8 MB/day compacted), so free 1 GB headroom (~300 MB) lasts
+roughly 3-4 months of daily updates. Before it fills, choose one:
+Neon Launch (pay-as-you-go, storage $0.35/GB-month plus compute),
+or move Postgres to a free/cheap VM (e.g. Oracle Cloud Always Free
+ARM VM with 200 GB block storage; self-managed backups/security),
+or archive the oldest broker years. Supabase free (500 MB) is
+smaller than Neon free and does not solve this.
 
-## 4. Precompute against Neon, create admin, redeploy
+## 4. Daily update directly on the server
+
+After verification, daily data goes straight to Neon; nothing new
+is stored on the laptop:
 
 ```powershell
 $env:DATABASE_URL = $env:TARGET_DATABASE_URL
-python manage.py migrate
-python manage.py precompute_phase1
+python manage.py daily_update
+```
+
+`daily_update` prints which database it is writing to. It must say
+`Neon Postgres (server)`; if it warns about LOCAL SQLite, stop and
+set `DATABASE_URL` first. The last step precomputes Phase 1
+snapshots on Neon, so live pages stay fast.
+
+Create the live admin once, then redeploy in Vercel
+(Deployments -> latest -> Redeploy) and open the live site:
+
+```powershell
 python manage.py createsuperuser
 Remove-Item Env:DATABASE_URL
 Remove-Item Env:TARGET_DATABASE_URL
 ```
-
-Then redeploy in Vercel (Deployments -> latest -> Redeploy) and open
-the live site. Pages read precomputed snapshots, so they stay fast;
-heavy aggregation runs only in `daily_update`/`precompute_phase1`.

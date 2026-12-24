@@ -8,6 +8,7 @@ of the whole update crashing with a traceback.
 
 from django.core.management import call_command
 from django.core.management.base import BaseCommand
+from django.db import connection
 
 from .import_floorsheet import CommandResult
 
@@ -24,6 +25,16 @@ class Command(BaseCommand):
     help = "Run full after-close daily update"
 
     def handle(self, *args, **options):
+        # Server (Neon) is the master database. Make the destination
+        # unmistakable so a forgotten DATABASE_URL never silently
+        # writes the day's data to a local SQLite file instead.
+        if connection.vendor == "postgresql":
+            print("Database: Neon Postgres (server) - daily data "
+                  "will be written to the server.")
+        else:
+            print("WARNING: Database is LOCAL SQLite. Set DATABASE_URL "
+                  "to the Neon connection string in this terminal "
+                  "first if today's data must go to the server.")
         failures = []
         warnings = []
 

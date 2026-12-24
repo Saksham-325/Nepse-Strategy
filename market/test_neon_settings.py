@@ -1,3 +1,4 @@
+from django.db.backends.postgresql.base import DatabaseWrapper
 from django.test import SimpleTestCase
 
 from nepse_lab.settings import database_config_from_url, default_database_config
@@ -35,3 +36,30 @@ class NeonSettingsTests(SimpleTestCase):
     def test_non_postgres_url_rejected(self):
         with self.assertRaises(ValueError):
             database_config_from_url("mysql://u:p@host/db")
+
+    def test_config_complete_for_dynamic_target_connection(self):
+        # transfer_to_neon registers this dict at runtime, bypassing
+        # ConnectionHandler.configure_settings() defaults. It must
+        # therefore be complete enough for migrate on the target.
+        config = database_config_from_url(
+            "postgresql://u:p@ep-x.neon.tech/db?sslmode=require"
+        )
+        self.assertFalse(config["ATOMIC_REQUESTS"])
+        self.assertTrue(config["AUTOCOMMIT"])
+        self.assertFalse(config["CONN_HEALTH_CHECKS"])
+        self.assertIsNone(config["TIME_ZONE"])
+        self.assertEqual(
+            config["TEST"],
+            {
+                "CHARSET": None,
+                "COLLATION": None,
+                "MIGRATE": True,
+                "MIRROR": None,
+                "NAME": None,
+            },
+        )
+        # Regression: this raised KeyError: 'TIME_ZONE' during
+        # transfer_to_neon --migrate. check_settings() must pass
+        # without opening a network connection.
+        wrapper = DatabaseWrapper(config, alias="target")
+        wrapper.check_settings()

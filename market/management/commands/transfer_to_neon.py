@@ -58,6 +58,11 @@ class Command(BaseCommand):
             help="Only show source row counts; copy nothing",
         )
         parser.add_argument(
+            "--verify", action="store_true",
+            help="Compare source/target counts and broker date range; "
+                 "copy nothing. Use before deleting any local copy.",
+        )
+        parser.add_argument(
             "--models", default="",
             help="Comma-separated subset, e.g. Company,Broker,DailyPrice",
         )
@@ -100,6 +105,9 @@ class Command(BaseCommand):
         connections.databases["target"] = target_config
         target = connections["target"]
 
+        if options["verify"]:
+            return self._verify(models)
+
         if options["migrate"]:
             self.stdout.write("Running migrations on Neon target...")
             call_command("migrate", database="target", interactive=False)
@@ -139,6 +147,41 @@ class Command(BaseCommand):
         return (
             f"Transfer complete: {total:,} rows sent to Neon. "
             "Next: run precompute_phase1 against Neon, then redeploy."
+        )
+
+    def _verify(self, models):
+        from django.db.models import Count, Max, Min
+
+        mismatches = []
+        for model in models:
+            source_count = model.objects.using("default").count()
+            target_count = model.objects.using("target").count()
+            status = "OK" if source_count == target_count else "MISMATCH"
+            if status != "OK":
+                mismatches.append(model.__name__)
+            self.stdout.write(
+                f"{model.__name__}: local {source_count:,}, "
+                f"Neon {target_count:,} [{status}]"
+            )
+        broker = apps.get_model("market", "BrokerDailySummary")
+        for label, alias in (("local", "default"), ("Neon", "target")):
+            agg = broker.objects.using(alias).aggregate(
+                first=Min("date"), last=Max("date"),
+                days=Count("date", distinct=True),
+            )
+            self.stdout.write(
+                f"Broker history {label}: {agg['first']} to {agg['last']} "
+                f"({agg['days']} trading days)"
+            )
+        if mismatches:
+            return (
+                "VERIFY FAILED for: " + ", ".join(mismatches)
+                + ". Run transfer_to_neon again (resumable), then "
+                "re-verify. Do NOT delete the local database yet."
+            )
+        return (
+            "VERIFY OK: Neon matches local counts. Keep a Neon backup "
+            "branch before deleting any local copy."
         )
 
     @staticmethod

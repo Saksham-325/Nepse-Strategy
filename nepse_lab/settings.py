@@ -107,7 +107,20 @@ def database_config_from_url(url):
         # Serverless-safe: do not hold connections between invocations,
         # and avoid server-side cursors through Neon's pooler.
         "CONN_MAX_AGE": 0,
+        "CONN_HEALTH_CHECKS": False,
         "DISABLE_SERVER_SIDE_CURSORS": True,
+        # Complete Django defaults: transfer_to_neon registers this
+        # dict dynamically, bypassing ConnectionHandler defaults.
+        "ATOMIC_REQUESTS": False,
+        "AUTOCOMMIT": True,
+        "TIME_ZONE": None,
+        "TEST": {
+            "CHARSET": None,
+            "COLLATION": None,
+            "MIGRATE": True,
+            "MIRROR": None,
+            "NAME": None,
+        },
     }
 
 
