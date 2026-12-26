@@ -2,6 +2,9 @@ from datetime import date, datetime
 from decimal import Decimal
 
 from django.core.paginator import Paginator
+
+NEAR_HIGH_LOW_SLUGS = ("near-1y-low", "near-1y-high",
+                       "near-alltime-low", "near-alltime-high")
 from django.db.models import Count, Max, OuterRef, Subquery
 from django.http import Http404, JsonResponse
 from django.shortcuts import get_object_or_404, redirect, render
@@ -141,8 +144,17 @@ def candles_api(request, symbol):
     except ValueError:
         limit = 1000
     limit = max(10, min(limit, 5000))
-
-    prices = company.prices.order_by("date")
+    # light=1: chart page only needs candles. Skip indicator/strategy
+    # maths and fetch only the daily rows the timeframe can show, so
+    # the response stays small and the chart moves smoothly.
+    light = request.GET.get("light") == "1"
+    if light:
+        limit = min(limit, 500)
+        daily_needed = {"daily": limit, "weekly": limit * 5 + 10,
+                        "monthly": limit * 22 + 10}[timeframe]
+        prices = list(company.prices.order_by("-date")[:daily_needed])[::-1]
+    else:
+        prices = company.prices.order_by("date")
 
     daily_candles = [
         {
@@ -161,6 +173,12 @@ def candles_api(request, symbol):
 
     for candle in all_candles:
         candle.pop("date_object", None)
+
+    if light:
+        return JsonResponse({
+            "symbol": company.symbol, "name": company.name,
+            "timeframe": timeframe, "candles": all_candles[-limit:],
+        })
 
     closes = [candle["close"] for candle in all_candles]
     ema20_values = ema(closes, 20)
@@ -746,7 +764,33 @@ def phase1_page(request, slug):
     template = ("market/broker_top_buy_sell.html"
                 if slug == "broker-top-buy-sell"
                 else "market/market_overview.html" if slug == "market"
+                else "market/market_toppers.html"
+                if slug in ("market-toppers", "top-gainers-losers")
+                else "market/near_high_low.html"
+                if slug in NEAR_HIGH_LOW_SLUGS
                 else "market/phase1_page.html")
+    if slug in NEAR_HIGH_LOW_SLUGS:
+        section = context["sections"][0]
+        query = (request.GET.get("q") or "").strip().upper()
+        rows = section["rows"]
+        if query:
+            rows = [r for r in rows if query in r["symbol"].upper()
+                    or query in (r.get("name") or "").upper()]
+        sort = request.GET.get("sort") or "distance"
+        sort_keys = {
+            "distance": lambda r: r["dist_pct"],
+            "opposite": lambda r: r.get("opp_dist_pct") or 0,
+            "change": lambda r: r["change_pct"],
+            "volume": lambda r: r["volume"],
+            "symbol": lambda r: r["symbol"],
+        }
+        if sort not in sort_keys:
+            sort = "distance"
+        rows = sorted(rows, key=sort_keys[sort],
+                      reverse=sort in ("change", "volume", "opposite"))
+        page = Paginator(rows, 50).get_page(request.GET.get("page"))
+        context.update({"section": section, "page_obj": page,
+                        "query": query, "sort": sort, "total": len(rows)})
     return render(request, template, context)
 
 
@@ -793,3 +837,84 @@ def market_breadth(request, direction):
     context.update({"title": titles[direction], "page_obj": page,
                     "query": query, "sort": sort, "total": len(rows)})
     return render(request, "market/market_breadth.html", context)
+
+
+def charts_home(request):
+    """Charts section landing: search a stock, open its chart."""
+    query = request.GET.get("q", "").strip()
+    companies = Company.objects.filter(is_active=True)
+    if query:
+        companies = companies.filter(symbol__icontains=query) | companies.filter(
+            name__icontains=query
+        )
+    companies = companies.order_by("symbol")[:120]
+    return render(request, "market/charts_home.html",
+                  {"companies": companies, "query": query})
+
+
+def chart_detail(request, symbol):
+    """Per-stock chart: candles, volume, S/R zones, delta, footprint."""
+    import json as _json
+
+    from .charts import (
+        big_candle_markers,
+        chart_signal,
+        floorsheet_footprint,
+        support_resistance,
+    )
+
+    company = get_object_or_404(Company, symbol=symbol.upper())
+    prices = list(company.prices.order_by("-date")[:500])[::-1]
+    candles = [
+        {"date": p.date, "open": float(p.open), "high": float(p.high),
+         "low": float(p.low), "close": float(p.close), "volume": p.volume}
+        for p in prices
+    ]
+    supports, resistances = support_resistance(candles)
+    context = {
+        "company": company,
+        "latest": prices[-1] if prices else None,
+        "supports": supports,
+        "resistances": resistances,
+        "signal": chart_signal(candles, supports, resistances),
+        "markers_json": _json.dumps(big_candle_markers(candles)),
+        "zones_json": _json.dumps(
+            [{"price": z["price"], "kind": "support"} for z in supports]
+            + [{"price": z["price"], "kind": "resistance"} for z in resistances]
+        ),
+        "footprint": floorsheet_footprint(company),
+    }
+    return render(request, "market/chart_detail.html", context)
+
+
+def footprint_api(request, symbol):
+    """Order-flow footprint JSON for one symbol on one day.
+
+    GET /api/charts/<symbol>/footprint/?date=YYYY-MM-DD
+    Without date, uses the latest candle date. Empty levels with an
+    honest message when no contract floorsheet was imported that day.
+    """
+    from datetime import date as _date
+
+    from django.http import JsonResponse
+
+    from .charts import footprint_for_date
+
+    company = get_object_or_404(Company, symbol=symbol.upper())
+    raw = request.GET.get("date", "").strip()
+    if raw:
+        try:
+            day = _date.fromisoformat(raw)
+        except ValueError:
+            return JsonResponse(
+                {"levels": [], "message": "Invalid date. Use YYYY-MM-DD."},
+                status=400,
+            )
+    else:
+        latest = company.prices.order_by("-date").first()
+        if not latest:
+            return JsonResponse(
+                {"symbol": company.symbol, "levels": [],
+                 "message": "No price history available yet."})
+        day = latest.date
+    return JsonResponse(footprint_for_date(company, day))

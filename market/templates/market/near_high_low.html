@@ -1,0 +1,45 @@
+{% extends "market/base.html" %}{% load humanize %}
+{% block title %}{{ page.title }}{% endblock %}
+{% block content %}
+<style>
+.near-head{display:flex;justify-content:space-between;gap:16px;align-items:end;flex-wrap:wrap}.near-head h1{margin:0}
+.risk-line{color:var(--orange,#f59e0b);font-weight:600;margin:14px 0}
+.controls{display:flex;gap:10px;flex-wrap:wrap;margin:14px 0}
+.controls input,.controls select,.controls button{padding:10px 12px;border-radius:10px;border:1px solid var(--border);background:var(--panel);color:var(--text)}
+.pagination{display:flex;gap:12px;align-items:center;flex-wrap:wrap;margin-top:14px}
+td.num,th.num{text-align:right}
+</style>
+<div class="near-head"><div><p class="muted">Premium Services</p><h1>{{ page.title }}</h1>
+<p class="muted">{{ page.description }}</p></div>
+<p class="muted">Data as of: <strong>{{ latest_date|default:"no data" }}</strong> · {{ total }} stocks</p></div>
+<p class="risk-line">{{ section.risk_line }}</p>
+<form class="controls" method="get">
+<input type="search" name="q" value="{{ query }}" placeholder="Search symbol or company">
+<select name="sort">
+<option value="distance" {% if sort == 'distance' %}selected{% endif %}>Sort: {{ section.dist_label }}</option>
+<option value="opposite" {% if sort == 'opposite' %}selected{% endif %}>Sort: {{ section.opp_label }}</option>
+<option value="change" {% if sort == 'change' %}selected{% endif %}>Sort: Change %</option>
+<option value="volume" {% if sort == 'volume' %}selected{% endif %}>Sort: Volume</option>
+<option value="symbol" {% if sort == 'symbol' %}selected{% endif %}>Sort: Symbol</option>
+</select><button type="submit">Apply</button>
+</form>
+<div style="overflow-x:auto"><table>
+<tr><th>Stock</th><th class="num">Current Price</th><th class="num">Change</th><th class="num">Volume</th><th class="num">{{ section.low_label }}</th><th class="num">{{ section.high_label }}</th><th class="num">{{ section.dist_label }}</th><th class="num">{{ section.opp_label }}</th>{% if section.show_history %}<th class="num">History Since</th>{% endif %}</tr>
+{% for s in page_obj %}
+<tr>
+<td><a href="{% url 'stock_detail' s.symbol %}">{{ s.symbol }}</a><div class="muted">{{ s.name }}</div></td>
+<td class="num">Rs. {{ s.close|floatformat:1 }}</td>
+<td class="num {% if s.change_pct > 0 %}valid{% elif s.change_pct < 0 %}invalid{% endif %}">{{ s.change_pct|floatformat:2 }}%</td>
+<td class="num">{{ s.volume|intcomma }}</td>
+<td class="num">Rs. {{ s.range_low|floatformat:1 }}</td>
+<td class="num">Rs. {{ s.range_high|floatformat:1 }}</td>
+<td class="num">{{ s.dist_pct|floatformat:2 }}%</td>
+<td class="num">{{ s.opp_dist_pct|floatformat:2 }}%</td>{% if section.show_history %}<td class="num">{{ s.history_first_date|default:"-" }}<div class="muted">{{ s.history_total_days }} days</div></td>{% endif %}</tr>
+{% empty %}<tr><td colspan="9">No matching stocks.</td></tr>{% endfor %}
+</table></div>
+<div class="pagination">
+{% if page_obj.has_previous %}<a href="?page={{ page_obj.previous_page_number }}&q={{ query|urlencode }}&sort={{ sort }}">← Previous</a>{% endif %}
+<span>Page {{ page_obj.number }} of {{ page_obj.paginator.num_pages }}</span>
+{% if page_obj.has_next %}<a href="?page={{ page_obj.next_page_number }}&q={{ query|urlencode }}&sort={{ sort }}">Next →</a>{% endif %}
+</div>
+{% endblock %}

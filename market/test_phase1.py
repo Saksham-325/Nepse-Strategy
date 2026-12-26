@@ -83,7 +83,13 @@ class Phase1Tests(TestCase):
         for slug in PAGES:
             response = self.client.get(reverse("phase1_page", args=[slug]))
             self.assertEqual(response.status_code, 200, slug)
-            self.assertContains(response, "AI Decision")
+            if slug in ("market", "market-toppers", "top-gainers-losers",
+                        "near-1y-low", "near-1y-high",
+                        "near-alltime-low", "near-alltime-high"):
+                # These pages have no AI Decision box by design.
+                self.assertNotContains(response, "AI Decision")
+            else:
+                self.assertContains(response, "AI Decision")
             self.assertContains(response, "Data as of")
 
     def test_unknown_page_404_and_dashboard_menu(self):

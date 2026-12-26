@@ -7,7 +7,7 @@ from datetime import datetime
 from decimal import Decimal, InvalidOperation
 
 from django.core.management.base import BaseCommand, CommandError
-from django.db.models import Max, Min
+from django.db.models import Count, Max, Min
 
 from market.models import Company, DailyPrice
 
@@ -40,6 +40,11 @@ class Command(BaseCommand):
     def add_arguments(self, parser):
         parser.add_argument(
             "symbol", nargs="?", help="Stock symbol, example: NABIL"
+        )
+        parser.add_argument(
+            "--short-history", type=int, metavar="DAYS",
+            help="Backfill companies with fewer than DAYS stored candles "
+                 "(fixes all-time extremes for recent listings)",
         )
         parser.add_argument(
             "--all",
@@ -78,6 +83,13 @@ class Command(BaseCommand):
                 skipped += 1
                 continue
 
+            # Never store mistaken candles: prices must be positive and
+            # high/low must bracket open/close.
+            if (min(open_price, high_price, low_price, close_price) <= 0
+                    or high_price < max(open_price, close_price, low_price)
+                    or low_price > min(open_price, close_price, high_price)):
+                skipped += 1
+                continue
             prices_by_date[date] = DailyPrice(
                 company=company,
                 date=date,
@@ -111,6 +123,31 @@ class Command(BaseCommand):
         return len(prices), skipped
 
     def handle(self, *args, **options):
+        if options.get("short_history"):
+            companies = [
+                c for c in Company.objects.filter(is_active=True)
+                .annotate(n=Count("prices"))
+                if c.n < options["short_history"]
+            ]
+            self.stdout.write(
+                f"{len(companies)} companies under "
+                f"{options['short_history']} stored candles")
+            for company in companies:
+                try:
+                    rows, skipped = self.import_one(company)
+                    dates = company.prices.aggregate(
+                        first=Min("date"), last=Max("date"))
+                    self.stdout.write(
+                        f"{company.symbol}: dataset {rows} rows "
+                        f"({skipped} invalid skipped), stored "
+                        f"{company.prices.count()} candles "
+                        f"{dates['first']}..{dates['last']}")
+                except Exception as error:
+                    self.stdout.write(
+                        f"{company.symbol}: no dataset history ({error}); "
+                        "stored history stays short - label stays honest")
+                time.sleep(0.05)
+            return
         if options["all"]:
             companies = list(Company.objects.filter(is_active=True))
             success = 0

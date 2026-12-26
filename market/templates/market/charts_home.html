@@ -1,0 +1,24 @@
+{% extends "market/base.html" %}
+{% block title %}Charts | NEPSE Intelligence Pro{% endblock %}
+{% block content %}
+<h1>Charts</h1>
+<p>Search a stock and open its chart with support/resistance zones,
+big-candle buy/sell pressure and floorsheet order flow.</p>
+<form method="get" style="margin:16px 0">
+  <input type="text" name="q" value="{{ query }}" placeholder="Search symbol or company name"
+         style="padding:10px 14px;border-radius:8px;border:1px solid #334155;background:#0f172a;color:#e2e8f0;min-width:280px">
+  <button type="submit" style="padding:10px 18px;border-radius:8px;border:0;background:#16a34a;color:white;font-weight:700;cursor:pointer">Search</button>
+</form>
+<div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:12px">
+  {% for company in companies %}
+  <a class="card-link" href="{% url 'chart_detail' company.symbol %}"
+     style="border:1px solid #1f2f47;border-radius:12px;padding:14px;background:#0f172a">
+    <strong>{{ company.symbol }}</strong><br>
+    <span style="color:#94a3b8;font-size:13px">{{ company.name }}</span><br>
+    <span style="color:#64748b;font-size:12px">{{ company.sector }}</span>
+  </a>
+  {% empty %}
+  <p>No stock matched your search.</p>
+  {% endfor %}
+</div>
+{% endblock %}

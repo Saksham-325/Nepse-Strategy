@@ -1,3 +1,4 @@
+import re
 from collections import defaultdict
 from datetime import timedelta
 
@@ -13,11 +14,23 @@ from .tradeplan import make_trade_plan
 
 
 def is_ordinary_share(company):
+    """Ordinary shares only: exclude promoter shares, mutual-fund
+    schemes and debentures by name, sector and NEPSE symbol pattern
+    (e.g. KBLPO promoter, LSH12/RSY2 schemes, NICD88 debenture)."""
     name = company.name.lower()
+    sector = (getattr(company, "sector", "") or "").lower()
+    symbol = (getattr(company, "symbol", "") or "").upper()
     blocked_words = [
-        "debenture", "promoter", "mutual fund", "fund", "bond", "%"
+        "debenture", "promoter", "mutual", "fund", "bond", "%",
+        "rinpatra", "yojana", "scheme", "horizon",
     ]
-    return not any(word in name for word in blocked_words)
+    if any(word in name or word in sector for word in blocked_words):
+        return False
+    if symbol.endswith("PO"):  # promoter-share symbol convention
+        return False
+    if re.fullmatch(r"[A-Z]+D\d{2}", symbol):  # debenture, e.g. NICD88
+        return False
+    return True
 
 
 def load_candles_by_company(limit_per_company=500):

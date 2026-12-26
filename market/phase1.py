@@ -46,13 +46,22 @@ def _jsonable(value):
     return value
 
 
-def _stored(key, fingerprint, compute):
+def _stored(key, fingerprint, compute, force=False):
     """Memory cache -> persistent PrecomputedSnapshot row -> compute once.
 
     Pages therefore never scan candle/broker tables after daily_update
     (or the first compute) has stored the snapshot.
     """
     cache_key = f"{key}:{fingerprint}"
+    if force:
+        # precompute must really recompute: code/filter changes do not
+        # change the data fingerprint, so a fingerprint match alone
+        # would keep serving the stale snapshot forever.
+        result = _jsonable(compute())
+        PrecomputedSnapshot.objects.update_or_create(
+            key=key, defaults={"fingerprint": fingerprint, "payload": result})
+        cache.set(cache_key, result, CACHE_TTL)
+        return result
     cached = cache.get(cache_key)
     if cached is not None:
         return cached
@@ -77,7 +86,7 @@ def _decision(verdict, action, why, risk):
 
 def load_snapshot():
     """Per-stock metrics; served from precomputed snapshot when fresh."""
-    return _stored("phase1-snapshot-v2", _price_fingerprint(),
+    return _stored("phase1-snapshot-v3", _price_fingerprint(),
                    _load_snapshot_uncached)
 
 
@@ -104,6 +113,7 @@ def _load_snapshot_uncached():
         "company_id"
     ).annotate(
         at_low=Min("low"), at_high=Max("high"),
+        first_date=Min("date"), total_days=Count("id"),
         y_low=Min("low", filter=Q(date__gte=year_ago)),
         y_high=Max("high", filter=Q(date__gte=year_ago)),
     ):
@@ -200,6 +210,8 @@ def _load_snapshot_uncached():
             "alltime_high": float(ext["at_high"]) if ext.get("at_high") else None,
             "circuit_upper": upper, "circuit_lower": lower,
             "history_days": len(candles),
+            "history_first_date": ext.get("first_date"),
+            "history_total_days": ext.get("total_days"),
             "range_60_pct": range_pct, "sideways_score": sideways_score,
             "base_low": lo60, "base_high": hi60,
             "breakout": breakout, "breakdown": breakdown,
@@ -212,12 +224,12 @@ def _load_snapshot_uncached():
         s["year_low_dist_pct"] = (
             _pct(close - s["year_low"], s["year_low"]) if s["year_low"] else None)
         s["year_high_dist_pct"] = (
-            _pct(s["year_high"] - close, close) if s["year_high"] else None)
+            _pct(s["year_high"] - close, s["year_high"]) if s["year_high"] else None)
         s["alltime_low_dist_pct"] = (
             _pct(close - s["alltime_low"], s["alltime_low"])
             if s["alltime_low"] else None)
         s["alltime_high_dist_pct"] = (
-            _pct(s["alltime_high"] - close, close)
+            _pct(s["alltime_high"] - close, s["alltime_high"])
             if s["alltime_high"] else None)
 
     adv = sum(1 for s in stocks if s["change_pct"] > 0.05)
@@ -267,10 +279,10 @@ def broker_features():
 def precompute_phase1():
     """Force-refresh both snapshots (called by daily_update)."""
     cache.clear()
-    snap = _stored("phase1-snapshot-v2", _price_fingerprint(),
-                   _load_snapshot_uncached)
+    snap = _stored("phase1-snapshot-v3", _price_fingerprint(),
+                   _load_snapshot_uncached, force=True)
     broker = _stored("phase1-broker", _broker_fingerprint(),
-                     _broker_features_uncached)
+                     _broker_features_uncached, force=True)
     for w in TOP_WINDOWS:
         broker_top_buy_sell(w)
     return {"stocks": len(snap["stocks"]), "broker_days": broker["days"],
@@ -665,19 +677,62 @@ def _sections_market(snap, broker):
 def _sections_toppers(snap, broker):
     stocks = snap["stocks"]
     return [
-        {"title": "Top Gainers", "kind": "stock",
+        {"title": "Top Gainers", "kind": "market_table", "side": "left",
          "rows": _stock_rows(stocks, lambda s: s["change_pct"] > 0,
                              lambda s: s["change_pct"], True, 15)},
-        {"title": "Top Losers", "kind": "stock",
+        {"title": "Top Losers", "kind": "market_table", "side": "right",
          "rows": _stock_rows(stocks, lambda s: s["change_pct"] < 0,
                              lambda s: s["change_pct"], False, 15)},
-        {"title": "Top Turnover", "kind": "stock",
+        {"title": "Top Turnover", "kind": "market_table", "side": "left",
          "rows": _stock_rows(stocks, lambda s: s["turnover"] > 0,
                              lambda s: s["turnover"], True, 15)},
-        {"title": "Top Volume", "kind": "stock",
+        {"title": "Top Volume", "kind": "market_table", "side": "right",
          "rows": _stock_rows(stocks, lambda s: s["volume"] > 0,
                              lambda s: s["volume"], True, 15)},
     ]
+
+
+def _near_high_low_page(dist_key, low_key, high_key, limit_pct,
+                        low_label, high_label, dist_label, risk_line,
+                        opp_label, opp_from_high,
+                        display_low_key=None, display_high_key=None):
+    """Clean Near High/Low list: ordinary shares only (snapshot already
+    filters mutual funds/promoter/debentures), no AI Decision block.
+
+    Selection/distance use dist_key (stored all-time on the all-time
+    pages); displayed range columns may differ (1 Year Low/High there,
+    per Alex 2026-12-26 — no Stored All-Time price columns)."""
+    display_low_key = display_low_key or low_key
+    display_high_key = display_high_key or high_key
+
+    def builder(snap, broker):
+        rows = []
+        for s in snap["stocks"]:
+            dist = s.get(dist_key)
+            if dist is None or dist > limit_pct:
+                continue
+            row = dict(s)
+            row["range_low"] = s.get(display_low_key)
+            row["range_high"] = s.get(display_high_key)
+            row["dist_pct"] = dist
+            # Opposite-extreme distance: % below the high (low pages,
+            # e.g. 63% below 52W high) or % above the low (high pages).
+            if opp_from_high:
+                row["opp_dist_pct"] = (
+                    _pct(row["range_high"] - s["close"], row["range_high"])
+                    if row["range_high"] else None)
+            else:
+                row["opp_dist_pct"] = (
+                    _pct(s["close"] - row["range_low"], row["range_low"])
+                    if row["range_low"] else None)
+            rows.append(row)
+        rows.sort(key=lambda s: s["dist_pct"])
+        return [{"title": "Stocks", "kind": "near_high_low", "rows": rows,
+                 "low_label": low_label, "high_label": high_label,
+                 "dist_label": dist_label, "risk_line": risk_line,
+                 "opp_label": opp_label,
+                 "show_history": dist_key.startswith("alltime")}]
+    return builder
 
 
 def _generic_stock_page(predicate, sort_key, reverse, decision_fn):
@@ -702,33 +757,35 @@ _page("top-gainers-losers", "Top Gainers / Losers", "Market Information",
       "Biggest movers. Circuit movers need next-day confirmation, not chasing.",
       lambda snap, broker: _sections_toppers(snap, broker)[:2])
 _page("near-1y-low", "Near 1 Year Low", "Premium Services",
-      "Within 10% of 52-week low. Cheap alone is not a buy signal.",
-      _generic_stock_page(
-          lambda s: s["year_low_dist_pct"] is not None
-          and s["year_low_dist_pct"] <= 10,
-          lambda s: s["year_low_dist_pct"], False,
-          lambda s: _near_low_decision(s, "year_low_dist_pct")))
+      "Stocks within 10% of their 52-week low.",
+      _near_high_low_page(
+          "year_low_dist_pct", "year_low", "year_high", 10,
+          "52W Low", "52W High", "Above 52W Low",
+          "Falling knife risk until reversal candle plus volume confirmation.",
+          "Below 52W High", True))
 _page("near-1y-high", "Near 1 Year High", "Premium Services",
-      "Within 10% of 52-week high. Momentum or resistance — volume decides.",
-      _generic_stock_page(
-          lambda s: s["year_high_dist_pct"] is not None
-          and s["year_high_dist_pct"] <= 10,
-          lambda s: s["year_high_dist_pct"], False,
-          lambda s: _near_high_decision(s, "year_high_dist_pct")))
+      "Stocks within 10% of their 52-week high.",
+      _near_high_low_page(
+          "year_high_dist_pct", "year_low", "year_high", 10,
+          "52W Low", "52W High", "Below 52W High",
+          "Resistance rejection risk near highs until a volume-backed breakout holds.",
+          "Above 52W Low", False))
 _page("near-alltime-low", "Near All-Time Low", "Premium Services",
-      "Within 15% of all-time low in stored history.",
-      _generic_stock_page(
-          lambda s: s["alltime_low_dist_pct"] is not None
-          and s["alltime_low_dist_pct"] <= 15,
-          lambda s: s["alltime_low_dist_pct"], False,
-          lambda s: _near_low_decision(s, "alltime_low_dist_pct")))
+      "Stocks within 15% of their stored all-time low (full stored history; History Since shows where our data starts).",
+      _near_high_low_page(
+          "alltime_low_dist_pct", "alltime_low", "alltime_high", 15,
+          "1 Year Low", "1 Year High", "Above All-Time Low",
+          "Falling knife risk until reversal candle plus volume confirmation.",
+          "Below 1 Year High", True,
+          display_low_key="year_low", display_high_key="year_high"))
 _page("near-alltime-high", "Near All-Time High", "Premium Services",
-      "Within 15% of all-time high in stored history. No overhead supply if it breaks.",
-      _generic_stock_page(
-          lambda s: s["alltime_high_dist_pct"] is not None
-          and s["alltime_high_dist_pct"] <= 15,
-          lambda s: s["alltime_high_dist_pct"], False,
-          lambda s: _near_high_decision(s, "alltime_high_dist_pct")))
+      "Stocks within 15% of their stored all-time high (full stored history; History Since shows where our data starts).",
+      _near_high_low_page(
+          "alltime_high_dist_pct", "alltime_low", "alltime_high", 15,
+          "1 Year Low", "1 Year High", "Below All-Time High",
+          "Resistance rejection risk near highs until a volume-backed breakout holds.",
+          "Above 1 Year Low", False,
+          display_low_key="year_low", display_high_key="year_high"))
 _page("below-180d-average", "Below 180-Day Average", "Premium Services",
       "Close below 180-day average: long-term trend weak or value zone — structure decides.",
       _generic_stock_page(
@@ -934,7 +991,11 @@ def phase1_page(slug, window=1):
                    for w in TOP_WINDOWS]
     sections = page["builder"](snap, broker)
     # Page-level decision: first row decision or market decision.
-    page_decision = snap["market"].get("decision")
+    page_decision = (None if slug in ("market", "market-toppers",
+                                       "top-gainers-losers", "near-1y-low",
+                                       "near-1y-high", "near-alltime-low",
+                                       "near-alltime-high")
+                     else snap["market"].get("decision"))
     if slug == "broker-top-buy-sell" and broker.get("top", {}).get("decision"):
         page_decision = broker["top"]["decision"]
     for section in sections if slug != "broker-top-buy-sell" else []:

@@ -46,7 +46,8 @@ class HomeMarketOverviewTests(TestCase):
 
     def test_market_overview_clean_professional_tables(self):
         response = self.client.get(reverse("phase1_page", args=["market"]))
-        self.assertContains(response, "AI Decision")
+        self.assertNotContains(response, "AI Decision")
+        self.assertNotContains(response, "Wait for confirmation")
         self.assertContains(response, "Breadth Ratio")
         self.assertContains(response, "Advances ÷ Declines")
         self.assertContains(response, "Top Turnover")

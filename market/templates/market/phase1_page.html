@@ -2,7 +2,7 @@
 {% block title %}{{ page.title }}{% endblock %}
 {% block content %}
 <style>.broker-pair{display:grid;grid-template-columns:1fr 1fr;gap:18px;align-items:start}@media(max-width:900px){.broker-pair{grid-template-columns:1fr}}.broker-card{margin-bottom:14px}.broker-card h4{margin:0 0 6px;font-size:17px}.broker-nums{display:flex;flex-wrap:wrap;gap:14px;margin:8px 0}.broker-stocks{margin:10px 0 0;padding-left:18px}.broker-stocks li{margin-bottom:7px}</style>
-<p class="muted">{{ page.category }} · Data as of: <strong>{{ latest_date|default:"no data" }}</strong>{% if broker_date %} · Broker data as of: {{ broker_date }} ({{ broker_days }} stored days){% endif %} · After-close only</p>
+<p class="muted">{{ page.category }} · Data as of: <strong>{{ latest_date|default:"no data" }}</strong>{% if broker_date %} · Broker data as of: {{ broker_date }} ({{ broker_days }} stored days){% endif %}</p>
 <h1>{{ page.title }}</h1>
 <p class="muted">{{ page.description }}</p>
 {% if windows %}

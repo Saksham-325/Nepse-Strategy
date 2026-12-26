@@ -1,0 +1,232 @@
+{% extends "market/base.html" %}
+{% block title %}{{ company.symbol }} Chart | NEPSE Intelligence Pro{% endblock %}
+{% block extra_head %}
+<script src="https://unpkg.com/lightweight-charts@4.2.0/dist/lightweight-charts.standalone.production.js"></script>
+{% endblock %}
+{% block content %}
+<h1>{{ company.symbol }} <span style="color:#94a3b8;font-size:16px">{{ company.name }}</span></h1>
+{% if latest %}<p>Last close <strong>Rs. {{ latest.close }}</strong> on {{ latest.date }} &middot; Volume {{ latest.volume }}</p>{% endif %}
+
+<div style="display:flex;gap:8px;margin:12px 0">
+  <button class="tf-btn" data-tf="daily">Daily</button>
+  <button class="tf-btn" data-tf="weekly">Weekly</button>
+  <button class="tf-btn" data-tf="monthly">Monthly</button>
+</div>
+<p id="chart-status">Loading chart...</p>
+<div style="position:relative">
+<div id="chart" style="height:520px"></div>
+<div id="footprint-panel" style="position:absolute;top:8px;right:76px;width:300px;max-width:calc(100% - 92px);max-height:364px;overflow:hidden;background:rgba(15,23,42,.95);border:1px solid #334155;border-radius:8px;padding:8px;z-index:5;font-size:12px;contain:layout paint">
+  <div style="display:flex;justify-content:space-between;align-items:center">
+    <strong id="fp-title">Order Flow</strong>
+    <span>
+      <button id="fp-toggle" title="Minimize / expand" style="background:none;border:none;color:#94a3b8;cursor:pointer;font-size:16px;padding:0 4px">&minus;</button>
+      <button id="fp-close" title="Close" style="background:none;border:none;color:#94a3b8;cursor:pointer;font-size:16px;padding:0 2px">&times;</button>
+    </span>
+  </div>
+  <div id="fp-body" style="color:#94a3b8;margin-top:6px;overflow-y:auto;max-height:322px">Click a candle to see its footprint.</div>
+</div>
+</div>
+<p style="color:#94a3b8;font-size:13px">Click any candle: its order-flow footprint (selling vs buying quantity at each price) opens at the top right.</p>
+<p style="color:#94a3b8;font-size:13px">Green line = support zone, red line = resistance zone.
+Arrows mark recent big candles with strong volume; B/S labels show estimated buyer/seller pressure.</p>
+
+<h2>Signal</h2>
+<table style="border-collapse:collapse;min-width:340px">
+  <tr><td style="padding:8px 16px 8px 0;color:#94a3b8">Signal</td><td><strong>{{ signal.signal }}</strong></td></tr>
+  <tr><td style="padding:8px 16px 8px 0;color:#94a3b8">Action</td><td>{{ signal.action }}</td></tr>
+  <tr><td style="padding:8px 16px 8px 0;color:#94a3b8">Buyers</td><td style="color:#22c55e">{{ signal.buyers_pct }}%</td></tr>
+  <tr><td style="padding:8px 16px 8px 0;color:#94a3b8">Sellers</td><td style="color:#ef4444">{{ signal.sellers_pct }}%</td></tr>
+  <tr><td style="padding:8px 16px 8px 0;color:#94a3b8">Support</td><td>{% if signal.support %}Rs. {{ signal.support }}{% else %}-{% endif %}</td></tr>
+  <tr><td style="padding:8px 16px 8px 0;color:#94a3b8">Resistance</td><td>{% if signal.resistance %}Rs. {{ signal.resistance }}{% else %}-{% endif %}</td></tr>
+  <tr><td style="padding:8px 16px 8px 0;color:#94a3b8">Stop Loss</td><td>{% if signal.stop_loss %}Rs. {{ signal.stop_loss }}{% else %}-{% endif %}</td></tr>
+</table>
+<p style="color:#64748b;font-size:12px">Buy%/Sell% is an estimate from where the candle closed inside its range.
+It is not tick-level order flow. Backtest before using any signal for real money.</p>
+
+<h2>Order Flow (Floorsheet)</h2>
+{% if footprint %}
+<p>Latest floorsheet day: <strong>{{ footprint.date }}</strong> &mdash; quantity traded at each price level.
+The longest bar is the price where the most shares changed hands.</p>
+<table style="border-collapse:collapse;width:100%;max-width:720px">
+  <tr style="color:#94a3b8;text-align:left"><th style="padding:6px">Price (Rs.)</th><th>Quantity</th><th>Trades</th><th style="width:45%"></th></tr>
+  {% for level in footprint.levels %}
+  <tr>
+    <td style="padding:4px 6px">{{ level.rate }}</td>
+    <td>{{ level.quantity }}</td>
+    <td>{{ level.trades }}</td>
+    <td><div style="height:12px;border-radius:4px;background:#2563eb;width:{{ level.width_pct }}%"></div></td>
+  </tr>
+  {% endfor %}
+</table>
+{% else %}
+<p style="color:#94a3b8">Floorsheet footprint data for {{ company.symbol }} will appear here after the
+daily update imports contract-level floorsheet data. No data is shown until real trades are stored.</p>
+{% endif %}
+
+<script>
+const symbol = "{{ company.symbol }}";
+const zones = {{ zones_json|safe }};
+const bigMarkers = {{ markers_json|safe }};
+const el = document.getElementById("chart");
+const statusEl = document.getElementById("chart-status");
+const chart = LightweightCharts.createChart(el, {
+  width: el.clientWidth, height: 520,
+  layout: { background: { color: "#0b1220" }, textColor: "#cbd5e1" },
+  grid: { vertLines: { color: "#1e293b" }, horzLines: { color: "#1e293b" } },
+  // Normal crosshair: magnet mode snaps the cursor to candle prices
+  // and feels sticky/laggy while moving across candles.
+  crosshair: { mode: LightweightCharts.CrosshairMode.Normal },
+  handleScroll: { mouseWheel: true, pressedMouseMove: true, horzTouchDrag: true, vertTouchDrag: false },
+  handleScale: { mouseWheel: true, pinch: true, axisPressedMouseMove: true },
+  kineticScroll: { touch: true, mouse: false },
+  timeScale: { rightOffset: 5, barSpacing: 8, minBarSpacing: 2 },
+});
+const candleSeries = chart.addCandlestickSeries({
+  upColor: "#22c55e", downColor: "#ef4444",
+  wickUpColor: "#22c55e", wickDownColor: "#ef4444", borderVisible: false,
+});
+const volumeSeries = chart.addHistogramSeries({ priceFormat: { type: "volume" }, priceScaleId: "" });
+chart.priceScale("").applyOptions({ scaleMargins: { top: 0.82, bottom: 0 } });
+zones.forEach(z => candleSeries.createPriceLine({
+  price: z.price, lineWidth: 2, lineStyle: LightweightCharts.LineStyle.Solid,
+  color: z.kind === "support" ? "#22c55e" : "#ef4444",
+  axisLabelVisible: true,
+  title: z.kind === "support" ? "Support" : "Resistance",
+}));
+async function loadChart(timeframe) {
+  statusEl.textContent = "Loading chart...";
+  const limits = { daily: 500, weekly: 300, monthly: 200 };
+  const res = await fetch(`/api/candles/${symbol}/?timeframe=${timeframe}&limit=${limits[timeframe]}&light=1`);
+  const data = await res.json();
+  const candles = data.candles || data;
+  candleSeries.setData(candles.map(c => ({ time: c.time, open: c.open, high: c.high, low: c.low, close: c.close })));
+  volumeSeries.setData(candles.map(c => ({
+    time: c.time, value: c.volume,
+    color: c.close >= c.open ? "rgba(34,197,94,.5)" : "rgba(239,68,68,.5)",
+  })));
+  if (timeframe === "daily") {
+    candleSeries.setMarkers(bigMarkers.map(m => ({
+      time: m.date,
+      position: m.green ? "belowBar" : "aboveBar",
+      color: m.green ? "#22c55e" : "#ef4444",
+      shape: m.green ? "arrowUp" : "arrowDown",
+      text: `B ${Math.round(m.buy_pct)}% / S ${Math.round(m.sell_pct)}%`,
+    })));
+  } else {
+    candleSeries.setMarkers([]);
+  }
+  if (candles.length > 120) {
+    chart.timeScale().setVisibleLogicalRange({ from: candles.length - 120, to: candles.length + 5 });
+  } else {
+    chart.timeScale().fitContent();
+  }
+  statusEl.textContent = "";
+}
+document.querySelectorAll(".tf-btn").forEach(btn =>
+  btn.addEventListener("click", () => loadChart(btn.dataset.tf)));
+let resizeQueued = false;
+window.addEventListener("resize", () => {
+  if (resizeQueued) return;
+  resizeQueued = true;
+  requestAnimationFrame(() => {
+    resizeQueued = false;
+    chart.applyOptions({ width: el.clientWidth });
+  });
+});
+loadChart("daily");
+
+// ===== Order-flow footprint panel (click a candle) =====
+const fpPanel = document.getElementById("footprint-panel");
+const fpTitle = document.getElementById("fp-title");
+const fpBody = document.getElementById("fp-body");
+document.getElementById("fp-close").addEventListener("click", () => fpPanel.style.display = "none");
+const fpToggle = document.getElementById("fp-toggle");
+fpToggle.addEventListener("click", () => {
+  const collapsed = fpBody.style.display === "none";
+  fpBody.style.display = collapsed ? "block" : "none";
+  fpToggle.innerHTML = collapsed ? "&minus;" : "+";
+});
+
+function fpCell(qty, intensity, rgb) {
+  const bg = qty ? `background:rgba(${rgb},${0.15 + intensity * 0.8});` : "background:rgba(51,65,85,.25);";
+  const fg = intensity > 0.55 ? "#0b1220" : "#e2e8f0";
+  return `<td style="padding:0 6px;height:22px;text-align:center;font-weight:600;color:${fg};${bg}">${qty ? qty.toLocaleString() : ""}</td>`;
+}
+function candleSvg(candle, levels, rowH) {
+  // Replica of the clicked candle: wick high->low, body open->close,
+  // mapped onto the same height as the price-level rows.
+  const H = levels.length * rowH;
+  if (!candle) return `<svg width="34" height="${H}"></svg>`;
+  const prices = levels.map(l => l.rate).concat([candle.high, candle.low]);
+  const maxP = Math.max(...prices), minP = Math.min(...prices);
+  const span = (maxP - minP) || 1;
+  const y = p => ((maxP - p) / span) * H;
+  const color = candle.green ? "#22c55e" : "#ef4444";
+  const bodyTop = y(Math.max(candle.open, candle.close));
+  const bodyH = Math.max(3, Math.abs(y(candle.open) - y(candle.close)));
+  return `<svg width="34" height="${H}" style="flex:none">
+    <line x1="17" y1="${y(candle.high)}" x2="17" y2="${y(candle.low)}" stroke="${color}" stroke-width="2"/>
+    <rect x="7" y="${bodyTop}" width="20" height="${bodyH}" fill="${color}" rx="1"/>
+  </svg>`;
+}
+async function loadFootprint(day) {
+  fpPanel.style.display = "block";
+  fpBody.style.display = "block";
+  fpToggle.innerHTML = "&minus;";
+  fpTitle.textContent = `${symbol} Order Flow`;
+  fpBody.innerHTML = "Loading footprint...";
+  try {
+    const res = await fetch(`/api/charts/${symbol}/footprint/${day ? "?date=" + day : ""}`);
+    const d = await res.json();
+    fpTitle.textContent = `${d.symbol || symbol} · ${d.date || day || ""}`;
+    const c = d.candle;
+    const ohlc = c ? `<div style="color:${c.green ? "#22c55e" : "#ef4444"};margin-bottom:6px">
+      O ${c.open.toLocaleString()} · H ${c.high.toLocaleString()} ·
+      L ${c.low.toLocaleString()} · C ${c.close.toLocaleString()}</div>` : "";
+    if (!d.levels || !d.levels.length) {
+      fpBody.innerHTML = ohlc + (d.message || "No floorsheet data for this day.");
+      return;
+    }
+    const rowH = 22;
+    const maxTotal = Math.max(...d.levels.map(l => l.total_qty));
+    let rows = "";
+    d.levels.forEach(l => {
+      const hl = l.total_qty === maxTotal ? "outline:2px solid #facc15;outline-offset:-2px;" : "";
+      rows += `<tr style="${hl}">${fpCell(l.selling_qty, l.selling_intensity, "244,114,182")}
+        ${fpCell(l.buying_qty, l.buying_intensity, "74,222,128")}
+        <td style="padding:0 4px;height:${rowH}px;text-align:right;color:#cbd5e1;white-space:nowrap">${l.rate.toLocaleString()}</td></tr>`;
+    });
+    const deltaColor = d.delta >= 0 ? "#22c55e" : "#ef4444";
+    fpBody.innerHTML = ohlc + `
+      <div style="display:flex;gap:6px;align-items:flex-start">
+        <div style="width:34px;flex:none"></div>
+        <table style="border-collapse:separate;border-spacing:2px;flex:1">
+          <tr style="color:#94a3b8;font-size:11px;letter-spacing:.05em">
+            <th style="text-align:center;color:#f472b6">SELLING</th>
+            <th style="text-align:center;color:#4ade80">BUYING</th><th></th></tr>
+        </table>
+      </div>
+      <div style="display:flex;gap:6px;align-items:flex-start">
+        ${candleSvg(c, d.levels, rowH)}
+        <table style="border-collapse:separate;border-spacing:2px;flex:1">${rows}</table>
+      </div>
+      <div style="margin-top:8px;border-top:1px solid #334155;padding-top:6px">
+      Total Selling <span style="color:#ef4444">${d.total_selling.toLocaleString()}</span> ·
+      Total Buying <span style="color:#22c55e">${d.total_buying.toLocaleString()}</span><br>
+      Delta <strong style="color:${deltaColor}">${d.delta.toLocaleString()}</strong>
+      · Trades ${d.trades.toLocaleString()}</div>
+      <div style="color:#64748b;margin-top:4px">Side classified by tick rule from floorsheet trades.</div>`;
+  } catch (e) {
+    fpBody.innerHTML = "Could not load footprint. Please try again.";
+  }
+}
+chart.subscribeClick(param => {
+  if (!param.time) return;
+  const t = param.time;
+  const day = typeof t === "string" ? t :
+    `${t.year}-${String(t.month).padStart(2, "0")}-${String(t.day).padStart(2, "0")}`;
+  loadFootprint(day);
+});
+loadFootprint("");  // auto-load latest candle date
+</script>
+{% endblock %}
