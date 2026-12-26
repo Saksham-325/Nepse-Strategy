@@ -22,6 +22,8 @@ urlpatterns = [
     path("dividends-mutual-funds/", views.dividends_mutual_funds, name="dividends_mutual_funds"),
     path("predictions/", views.predictions, name="predictions"),
     path("portfolio/", views.portfolio, name="portfolio"),
+    path("market/breadth/<str:direction>/", views.market_breadth,
+         name="market_breadth"),
     path("phase1/<slug:slug>/", views.phase1_page, name="phase1_page"),
     path("broker/<str:code>/", views.broker_detail, name="broker_detail"),
 ]

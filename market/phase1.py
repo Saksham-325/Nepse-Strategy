@@ -77,7 +77,7 @@ def _decision(verdict, action, why, risk):
 
 def load_snapshot():
     """Per-stock metrics; served from precomputed snapshot when fresh."""
-    return _stored("phase1-snapshot", _price_fingerprint(),
+    return _stored("phase1-snapshot-v2", _price_fingerprint(),
                    _load_snapshot_uncached)
 
 
@@ -184,7 +184,7 @@ def _load_snapshot_uncached():
         stocks.append({
             "symbol": company.symbol, "name": company.name,
             "sector": company.sector or "",
-            "close": close, "prev_close": prev, "change_pct": change_pct,
+            "open": candles[-1]["open"], "close": close, "prev_close": prev, "change_pct": change_pct,
             "volume": volumes[-1], "turnover": candles[-1]["turnover"],
             "avg_volume_20": avg_vol20,
             "volume_ratio": (volumes[-1] / avg_vol20) if avg_vol20 else 0,
@@ -234,19 +234,19 @@ def _load_snapshot_uncached():
     }
     if adv > dec * 1.5:
         market["decision"] = _decision(
-            "Broadly Positive", "Buy Watch (selective)",
-            f"{adv} advances vs {dec} declines — buyers controlled the day.",
-            "Breadth can flip fast; still use stop-loss and do not chase circuits.")
+            "Positive Market", "Buy Watch — selective",
+            f"{adv} stocks rose and {dec} stocks fell. More stocks moved up, so buyers were stronger today.",
+            "Market direction can change quickly. Use a stop-loss and do not chase circuit stocks.")
     elif dec > adv * 1.5:
         market["decision"] = _decision(
-            "Broadly Negative", "Wait / Defensive",
-            f"{dec} declines vs {adv} advances — sellers controlled the day.",
-            "Buying into broad selling needs strong stock-specific confirmation.")
+            "Negative Market", "Wait — be defensive",
+            f"{dec} stocks fell and {adv} stocks rose. More stocks moved down, so sellers were stronger today.",
+            "Do not buy without strong confirmation from the individual stock.")
     else:
         market["decision"] = _decision(
-            "Mixed / Stock-Specific", "Wait for confirmation",
-            f"{adv} advances vs {dec} declines — no broad direction.",
-            "Index-level view is unclear; trade only clear setups with plans.")
+            "Mixed Market", "Wait for confirmation",
+            f"{adv} stocks rose and {dec} stocks fell. The numbers are close, so the market has no clear direction today.",
+            "Trade only clear individual setups with an entry, stop-loss and target.")
     return {"latest_date": latest, "stocks": stocks, "market": market}
 
 
@@ -267,7 +267,7 @@ def broker_features():
 def precompute_phase1():
     """Force-refresh both snapshots (called by daily_update)."""
     cache.clear()
-    snap = _stored("phase1-snapshot", _price_fingerprint(),
+    snap = _stored("phase1-snapshot-v2", _price_fingerprint(),
                    _load_snapshot_uncached)
     broker = _stored("phase1-broker", _broker_fingerprint(),
                      _broker_features_uncached)
@@ -625,6 +625,21 @@ def _near_high_decision(s, label):
                      "Resistance rejection risk is high near highs.")
 
 
+def market_breadth(direction):
+    """All latest-day stocks in one breadth group, from the snapshot."""
+    snap = load_snapshot()
+    if direction == "advances":
+        rows = [s for s in snap["stocks"] if s["change_pct"] > 0.05]
+    elif direction == "declines":
+        rows = [s for s in snap["stocks"] if s["change_pct"] < -0.05]
+    elif direction == "unchanged":
+        rows = [s for s in snap["stocks"] if -0.05 <= s["change_pct"] <= 0.05]
+    else:
+        return None
+    return {"latest_date": snap["latest_date"], "market": snap["market"],
+            "direction": direction, "rows": rows}
+
+
 PAGES = {}
 
 
@@ -638,10 +653,10 @@ def _sections_market(snap, broker):
     stocks = snap["stocks"]
     return [
         {"title": "Market Breadth", "kind": "market", "rows": [m]},
-        {"title": "Top Turnover", "kind": "stock",
+        {"title": "Top Turnover", "kind": "market_table", "side": "left",
          "rows": _stock_rows(stocks, lambda s: s["turnover"] > 0,
                              lambda s: s["turnover"], True, 10)},
-        {"title": "Top Volume", "kind": "stock",
+        {"title": "Top Volume", "kind": "market_table", "side": "right",
          "rows": _stock_rows(stocks, lambda s: s["volume"] > 0,
                              lambda s: s["volume"], True, 10)},
     ]
@@ -678,7 +693,7 @@ def _generic_stock_page(predicate, sort_key, reverse, decision_fn):
 
 
 _page("market", "Market Overview", "Market Information",
-      "After-close breadth, turnover and volume. Verdict first, data below.",
+      "Advances, declines, turnover and volume with a clear market decision.",
       _sections_market)
 _page("market-toppers", "Market Toppers", "Market Information",
       "Top gainers, losers, turnover and volume of the latest stored day.",

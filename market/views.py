@@ -1,6 +1,7 @@
 from datetime import date, datetime
 from decimal import Decimal
 
+from django.core.paginator import Paginator
 from django.db.models import Count, Max, OuterRef, Subquery
 from django.http import Http404, JsonResponse
 from django.shortcuts import get_object_or_404, redirect, render
@@ -28,6 +29,7 @@ from .models import (
     Prediction,
 )
 from .phase1 import TOP_WINDOWS, broker_detail as build_broker_detail
+from .phase1 import market_breadth as build_market_breadth
 from .phase1 import phase1_page as build_phase1_page
 from .scanner import scan_ipo_stocks, scan_stocks
 from .strategy_signals import strategy_analysis
@@ -743,6 +745,7 @@ def phase1_page(request, slug):
         raise Http404("Unknown Phase 1 page")
     template = ("market/broker_top_buy_sell.html"
                 if slug == "broker-top-buy-sell"
+                else "market/market_overview.html" if slug == "market"
                 else "market/phase1_page.html")
     return render(request, template, context)
 
@@ -759,3 +762,34 @@ def broker_detail(request, code):
                for w in TOP_WINDOWS]
     return render(request, "market/broker_detail.html",
                   {"detail": detail, "windows": windows})
+
+
+def market_breadth(request, direction):
+    context = build_market_breadth(direction)
+    if context is None:
+        raise Http404("Unknown market breadth list")
+    query = (request.GET.get("q") or "").strip().upper()
+    rows = context["rows"]
+    if query:
+        rows = [r for r in rows if query in r["symbol"].upper()
+                or query in (r.get("name") or "").upper()]
+    sort = request.GET.get("sort") or "change"
+    sort_keys = {
+        "change": lambda r: r["change_pct"],
+        "volume": lambda r: r["volume"],
+        "turnover": lambda r: r["turnover"],
+        "symbol": lambda r: r["symbol"],
+    }
+    if sort not in sort_keys:
+        sort = "change"
+    # Declines by change: largest fall first. Other numeric sorts:
+    # largest first. Symbol: A to Z.
+    reverse = sort != "symbol" and not (
+        sort == "change" and direction == "declines")
+    rows = sorted(rows, key=sort_keys[sort], reverse=reverse)
+    page = Paginator(rows, 50).get_page(request.GET.get("page"))
+    titles = {"advances": "Advancing Stocks", "declines": "Declining Stocks",
+              "unchanged": "Unchanged Stocks"}
+    context.update({"title": titles[direction], "page_obj": page,
+                    "query": query, "sort": sort, "total": len(rows)})
+    return render(request, "market/market_breadth.html", context)

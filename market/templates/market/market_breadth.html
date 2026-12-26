@@ -1,0 +1,44 @@
+{% extends "market/base.html" %}{% load humanize %}
+{% block title %}{{ title }}{% endblock %}
+{% block content %}
+<style>
+.breadth-head{display:flex;justify-content:space-between;gap:16px;align-items:end;flex-wrap:wrap}.breadth-head h1{margin:0}
+.tabs{display:flex;gap:8px;flex-wrap:wrap;margin:18px 0}.tabs a{padding:8px 14px;border:1px solid var(--border);border-radius:999px;color:var(--text)}
+.tabs a.active{background:var(--green);color:#04150a}.controls{display:flex;gap:10px;flex-wrap:wrap;margin:14px 0}
+.controls input,.controls select,.controls button{padding:10px 12px;border-radius:10px;border:1px solid var(--border);background:var(--panel);color:var(--text)}
+tr.advance td{background:rgba(34,197,94,.08)}tr.decline td{background:rgba(248,113,113,.08)}tr.unchanged td{background:rgba(148,163,184,.07)}
+.pagination{display:flex;gap:12px;align-items:center;flex-wrap:wrap}
+</style>
+<div class="breadth-head"><div><p class="muted">Market Overview</p><h1>{{ title }}</h1></div>
+<p class="muted">Data as of: <strong>{{ latest_date|default:"no data" }}</strong> · {{ total }} stocks</p></div>
+<nav class="tabs">
+<a href="{% url 'market_breadth' 'advances' %}" class="{% if direction == 'advances' %}active{% endif %}">Advances ({{ market.advances }})</a>
+<a href="{% url 'market_breadth' 'declines' %}" class="{% if direction == 'declines' %}active{% endif %}">Declines ({{ market.declines }})</a>
+<a href="{% url 'market_breadth' 'unchanged' %}" class="{% if direction == 'unchanged' %}active{% endif %}">Unchanged ({{ market.unchanged }})</a>
+<a href="{% url 'phase1_page' 'market' %}">← Market Overview</a>
+</nav>
+<form class="controls" method="get">
+<input type="search" name="q" value="{{ query }}" placeholder="Search symbol or company">
+<select name="sort">
+<option value="change" {% if sort == 'change' %}selected{% endif %}>Sort: Change %</option>
+<option value="volume" {% if sort == 'volume' %}selected{% endif %}>Sort: Volume</option>
+<option value="turnover" {% if sort == 'turnover' %}selected{% endif %}>Sort: Turnover</option>
+<option value="symbol" {% if sort == 'symbol' %}selected{% endif %}>Sort: Symbol</option>
+</select><button type="submit">Apply</button>
+</form>
+<div style="overflow-x:auto"><table>
+<tr><th>Stock</th><th>Open</th><th>Close</th><th>Change</th><th>Volume</th><th>Turnover</th></tr>
+{% for s in page_obj %}
+<tr class="{% if direction == 'advances' %}advance{% elif direction == 'declines' %}decline{% else %}unchanged{% endif %}">
+<td><a href="{% url 'stock_detail' s.symbol %}">{{ s.symbol }}</a><div class="muted">{{ s.name }}</div></td>
+<td>Rs. {{ s.open|floatformat:1 }}</td><td>Rs. {{ s.close|floatformat:1 }}</td>
+<td class="{% if s.change_pct > 0 %}valid{% elif s.change_pct < 0 %}invalid{% endif %}">{{ s.change_pct|floatformat:2 }}%</td>
+<td>{{ s.volume|intcomma }}</td><td>Rs. {{ s.turnover|floatformat:0|intcomma }}</td></tr>
+{% empty %}<tr><td colspan="6">No matching stocks.</td></tr>{% endfor %}
+</table></div>
+<div class="pagination">
+{% if page_obj.has_previous %}<a href="?page={{ page_obj.previous_page_number }}&q={{ query|urlencode }}&sort={{ sort }}">← Previous</a>{% endif %}
+<span>Page {{ page_obj.number }} of {{ page_obj.paginator.num_pages }}</span>
+{% if page_obj.has_next %}<a href="?page={{ page_obj.next_page_number }}&q={{ query|urlencode }}&sort={{ sort }}">Next →</a>{% endif %}
+</div>
+{% endblock %}

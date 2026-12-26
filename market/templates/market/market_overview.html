@@ -1,0 +1,53 @@
+{% extends "market/base.html" %}{% load humanize %}
+{% block title %}Market Overview{% endblock %}
+{% block content %}
+<style>
+.market-head{display:flex;justify-content:space-between;gap:16px;align-items:end;flex-wrap:wrap}.market-head h1{margin:0}
+.decision{border-color:var(--green);margin:20px 0}.decision h2{margin:0 0 8px}
+.breadth-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:14px;margin:16px 0}
+.breadth-card{display:block;color:var(--text);font-weight:400}.breadth-card:hover{text-decoration:none;transform:translateY(-2px)}
+.breadth-card .value{font-size:32px;font-weight:900}.up{color:var(--green)}.down{color:var(--red)}.flat{color:#cbd5e1}
+.top-pair{display:grid;grid-template-columns:1fr 1fr;gap:20px;align-items:start}.top-pair h2{margin-bottom:4px}
+.top-pair table{font-size:14px}.top-pair th,.top-pair td{padding:9px 8px;white-space:nowrap}
+@media(max-width:1050px){.top-pair{grid-template-columns:1fr}}
+</style>
+<div class="market-head"><div><p class="muted">Market Information</p><h1>Market Overview</h1></div>
+<p class="muted">Data as of: <strong>{{ latest_date|default:"no data" }}</strong> · After close</p></div>
+
+{% if page_decision %}
+<section class="card decision">
+<h2>AI Decision — {{ page_decision.verdict }}</h2>
+<p><span class="badge">{{ page_decision.action }}</span></p>
+<p>{{ page_decision.why }}</p>
+<p class="warn">{{ page_decision.risk }}</p>
+</section>
+{% endif %}
+
+<h2>Market Breadth</h2>
+<div class="breadth-grid">
+<a class="card breadth-card" href="{% url 'market_breadth' 'advances' %}"><div class="value up">{{ market.advances }}</div><strong>Advances</strong><p class="muted">Stocks that closed higher. Click to view all.</p></a>
+<a class="card breadth-card" href="{% url 'market_breadth' 'declines' %}"><div class="value down">{{ market.declines }}</div><strong>Declines</strong><p class="muted">Stocks that closed lower. Click to view all.</p></a>
+<a class="card breadth-card" href="{% url 'market_breadth' 'unchanged' %}"><div class="value flat">{{ market.unchanged }}</div><strong>Unchanged</strong><p class="muted">Stocks with almost no price change. Click to view all.</p></a>
+<div class="card"><div class="value">{{ market.breadth_ratio|floatformat:2 }}</div><strong>Breadth Ratio</strong><p class="muted">Advances ÷ Declines. Above 1 means more stocks rose; below 1 means more stocks fell.</p></div>
+</div>
+<div class="breadth-grid">
+<div class="card"><strong>Total Turnover</strong><div class="value">Rs. {{ market.total_turnover|floatformat:0|intcomma }}</div><p class="muted">{{ market.stocks_traded }} stocks traded</p></div>
+<div class="card"><strong>Total Volume</strong><div class="value">{{ market.total_volume|intcomma }}</div><p class="muted">Total shares traded</p></div>
+<div class="card"><strong>Average Stock Change</strong><div class="value {% if market.avg_change_pct > 0 %}up{% elif market.avg_change_pct < 0 %}down{% endif %}">{{ market.avg_change_pct|floatformat:2 }}%</div><p class="muted">Average change across traded stocks</p></div>
+</div>
+
+<div class="top-pair">
+{% for section in sections %}{% if section.kind == "market_table" %}
+<section><h2>{{ section.title }}</h2>
+<div style="overflow-x:auto"><table>
+<tr><th>Stock</th><th>Open</th><th>Close</th><th>Change</th><th>Volume</th><th>Turnover</th></tr>
+{% for s in section.rows %}
+<tr><td><a href="{% url 'stock_detail' s.symbol %}">{{ s.symbol }}</a></td>
+<td>Rs. {{ s.open|floatformat:1 }}</td><td>Rs. {{ s.close|floatformat:1 }}</td>
+<td class="{% if s.change_pct > 0 %}valid{% elif s.change_pct < 0 %}invalid{% endif %}">{{ s.change_pct|floatformat:2 }}%</td>
+<td>{{ s.volume|intcomma }}</td><td>Rs. {{ s.turnover|floatformat:0|intcomma }}</td></tr>
+{% empty %}<tr><td colspan="6">No data for the latest stored day.</td></tr>{% endfor %}
+</table></div></section>
+{% endif %}{% endfor %}
+</div>
+{% endblock %}
