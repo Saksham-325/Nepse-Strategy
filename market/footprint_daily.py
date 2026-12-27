@@ -208,6 +208,21 @@ def analyze_day(day):
         p.company_id: p
         for p in DailyPrice.objects.filter(date=day, company_id__in=trades_by_company)
     }
+    # Fallback: some symbols traded (contracts exist) but have no candle
+    # stored exactly on the contract day (import gap / new listing).
+    # Use their latest candle on/before that day so Close, Close vs POC,
+    # Volume vs Avg and Entry/Stop/Target are not blank dashes. The
+    # candle date is reported in the row/reasons, never hidden.
+    missing_ids = [cid for cid in trades_by_company if cid not in prices]
+    if missing_ids:
+        fallback_rows = (
+            DailyPrice.objects.filter(
+                company_id__in=missing_ids,
+                date__lte=day, date__gte=day - timedelta(days=60))
+            .order_by("company_id", "-date")
+        )
+        for p in fallback_rows.iterator(chunk_size=5000):
+            prices.setdefault(p.company_id, p)
     # Recent volume average: one batched query, last 20 sessions before day.
     recent_volumes = {}
     vol_rows = (
@@ -235,11 +250,25 @@ def analyze_day(day):
             trades, day_open=price.open if price else None)
         volume_ratio = None
         past = recent_volumes.get(company_id, [])[-20:]
-        if candle and past and sum(past) > 0:
-            volume_ratio = candle["volume"] / (sum(past) / len(past))
+        if past and sum(past) > 0:
+            # Exact-day candle volume when stored; otherwise today's
+            # contract quantity (real traded qty) vs the average.
+            today_volume = candle["volume"] if price and price.date == day \
+                else sum(qty for _, qty in trades)
+            if today_volume:
+                volume_ratio = today_volume / (sum(past) / len(past))
         row = analyze_stock(levels, candle, volume_ratio)
+        if price and price.date != day:
+            row["reasons"].append(
+                f"No candle stored on {day.isoformat()} — close/entry "
+                f"from latest stored candle {price.date.isoformat()}")
+        elif not price:
+            row["reasons"].append(
+                "No stored candle price on or before the contract day — "
+                "close/entry unavailable")
         row.update({"symbol": company.symbol, "name": company.name,
-                    "sector": company.sector})
+                    "sector": company.sector,
+                    "price_date": price.date.isoformat() if price else None})
         results.append(row)
     results.sort(key=lambda r: -r["score"])
     return results

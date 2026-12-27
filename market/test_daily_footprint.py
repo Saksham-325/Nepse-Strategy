@@ -173,3 +173,57 @@ class MultiDayFootprintTests(TestCase):
             reverse("chart_detail", args=["ECL"]))
         self.assertEqual(response.status_code, 200)
         self.assertContains(response, "Only 3 candles stored")
+
+
+class MissingExactDateCandleTests(TestCase):
+    """Contracts on latest day but no DailyPrice that exact day."""
+
+    def setUp(self):
+        self.buyer = Broker.objects.create(code="1", name="Buyer")
+        self.seller = Broker.objects.create(code="2", name="Seller")
+        self.day = date(2026, 12, 22)
+
+    def _contracts(self, company):
+        for i in range(40):
+            FloorsheetContract.objects.create(
+                company=company, date=self.day, contract_id=f"C{i}",
+                buyer_broker=self.buyer, seller_broker=self.seller,
+                quantity=200, rate=Decimal("500") + Decimal(i))
+
+    def test_fallback_to_latest_candle_before_contract_day(self):
+        from .footprint_daily import analyze_day
+        company = Company.objects.create(
+            symbol="SOPL", name="Test Pharma", sector="Manufacturing")
+        for offset in range(25, 1, -1):  # last candle 2 days before
+            DailyPrice.objects.create(
+                company=company, date=self.day - timedelta(days=offset),
+                open=Decimal("500"), high=Decimal("515"),
+                low=Decimal("495"), close=Decimal("512"), volume=4000)
+        self._contracts(company)
+        rows = analyze_day(self.day)
+        self.assertEqual(len(rows), 1)
+        row = rows[0]
+        self.assertEqual(row["close"], 512.0)
+        self.assertEqual(row["price_date"],
+                         (self.day - timedelta(days=2)).isoformat())
+        self.assertIsNotNone(row["close_vs_poc_pct"])
+        self.assertIsNotNone(row["volume_ratio"])
+        self.assertIn(row["decision"], ("Buy Setup", "Strong Buy Setup"))
+        self.assertIsNotNone(row["entry"])
+        self.assertLess(row["stop"], row["entry"])
+        self.assertGreater(row["target"], row["entry"])
+        self.assertTrue(any("No candle stored on" in r
+                            for r in row["reasons"]))
+
+    def test_no_price_anywhere_keeps_dash_with_reason(self):
+        from .footprint_daily import analyze_day
+        company = Company.objects.create(
+            symbol="NEWCO", name="New Listing", sector="Hydro Power")
+        self._contracts(company)
+        rows = analyze_day(self.day)
+        self.assertEqual(len(rows), 1)
+        row = rows[0]
+        self.assertIsNone(row["close"])
+        self.assertIsNone(row["entry"])
+        self.assertTrue(any("close/entry unavailable" in r
+                            for r in row["reasons"]))
