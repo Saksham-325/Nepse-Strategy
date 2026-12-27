@@ -784,8 +784,10 @@ def phase1_page(request, slug):
                 if slug == "below-180d-average"
                 else "market/unusual_volume.html"
                 if slug == "unusual-volume"
+                else "market/volatility.html"
+                if slug == "stock-volatility"
                 else "market/phase1_page.html")
-    if slug in NEAR_HIGH_LOW_SLUGS or slug in ("below-180d-average", "unusual-volume"):
+    if slug in NEAR_HIGH_LOW_SLUGS or slug in ("below-180d-average", "unusual-volume", "stock-volatility"):
         section = context["sections"][0]
         query = (request.GET.get("q") or "").strip().upper()
         rows = section["rows"]
@@ -793,7 +795,8 @@ def phase1_page(request, slug):
             rows = [r for r in rows if query in r["symbol"].upper()
                     or query in (r.get("name") or "").upper()]
         sort = request.GET.get("sort") or (
-            "ratio" if slug == "unusual-volume" else "distance")
+            "ratio" if slug == "unusual-volume"
+            else "atr" if slug == "stock-volatility" else "distance")
         sort_keys = {
             "ratio": lambda r: r.get("volume_ratio") or 0,
             "distance": lambda r: r.get("dist_pct", r.get("ma180_dist_pct") or 0),
@@ -801,11 +804,16 @@ def phase1_page(request, slug):
             "change": lambda r: r["change_pct"],
             "volume": lambda r: r["volume"],
             "symbol": lambda r: r["symbol"],
+            "atr": lambda r: r.get("atr_pct") or 0,
+            "realized": lambda r: r.get("volatility") or 0,
+            "range": lambda r: r.get("daily_range_pct") or 0,
+            "percentile": lambda r: r.get("vol_percentile") or 0,
+            "expansion": lambda r: r.get("expansion_ratio") or 0,
         }
         if sort not in sort_keys:
-            sort = "ratio" if slug == "unusual-volume" else "distance"
+            sort = ("ratio" if slug == "unusual-volume" else "atr" if slug == "stock-volatility" else "distance")
         rows = sorted(rows, key=sort_keys[sort],
-                      reverse=sort in ("change", "volume", "opposite", "ratio"))
+                      reverse=sort in ("change", "volume", "opposite", "ratio", "atr", "realized", "range", "percentile", "expansion"))
         page = Paginator(rows, 50).get_page(request.GET.get("page"))
         context.update({"section": section, "page_obj": page,
                         "query": query, "sort": sort, "total": len(rows)})

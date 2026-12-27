@@ -86,7 +86,7 @@ class Phase1Tests(TestCase):
             if slug in ("market", "market-toppers", "top-gainers-losers",
                         "near-1y-low", "near-1y-high",
                         "near-alltime-low", "near-alltime-high",
-                        "below-180d-average", "unusual-volume"):
+                        "below-180d-average", "unusual-volume", "stock-volatility"):
                 # These pages have no AI Decision box by design.
                 self.assertNotContains(response, "AI Decision")
             else:

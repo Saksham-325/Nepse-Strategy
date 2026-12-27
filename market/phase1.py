@@ -86,7 +86,7 @@ def _decision(verdict, action, why, risk):
 
 def load_snapshot():
     """Per-stock metrics; served from precomputed snapshot when fresh."""
-    return _stored("phase1-snapshot-v3", _price_fingerprint(),
+    return _stored("phase1-snapshot-v4", _price_fingerprint(),
                    _load_snapshot_uncached)
 
 
@@ -157,6 +157,16 @@ def _load_snapshot_uncached():
             statistics.pstdev(vol20) * math.sqrt(250) * 100
             if len(vol20) >= 10 else None
         )
+        trs = []
+        for i in range(1, len(candles)):
+            c, pc = candles[i], candles[i - 1]["close"]
+            trs.append(max(c["high"] - c["low"],
+                           abs(c["high"] - pc), abs(c["low"] - pc)))
+        atr14 = statistics.mean(trs[-14:]) if len(trs) >= 14 else None
+        atr_pct = _pct(atr14, close) if atr14 else None
+        atr60 = statistics.mean(trs[-60:]) if len(trs) >= 30 else None
+        expansion_ratio = (atr14 / atr60) if atr14 and atr60 else None
+        daily_range_pct = _pct(candles[-1]["high"] - candles[-1]["low"], close)
         avg_vol20 = statistics.mean(volumes[-21:-1]) if len(volumes) > 21 else (
             statistics.mean(volumes[:-1]) if len(volumes) > 1 else 0)
         ma180_rows = [c["close"] for c in candles if c["date"] >= cutoff_180]
@@ -202,6 +212,8 @@ def _load_snapshot_uncached():
             "rsi_trend": (rsi_now - rsi_prev)
             if rsi_now is not None and rsi_prev is not None else None,
             "volatility": volatility,
+            "atr_pct": atr_pct, "daily_range_pct": daily_range_pct,
+            "expansion_ratio": expansion_ratio,
             "ma180": ma180,
             "ma180_dist_pct": _pct(close - ma180, ma180) if ma180 else None,
             "year_low": float(yext["y_low"]) if yext.get("y_low") else None,
@@ -231,6 +243,24 @@ def _load_snapshot_uncached():
         s["alltime_high_dist_pct"] = (
             _pct(s["alltime_high"] - close, s["alltime_high"])
             if s["alltime_high"] else None)
+
+    atr_sorted = sorted(s["atr_pct"] for s in stocks if s.get("atr_pct"))
+    for s in stocks:
+        if s.get("atr_pct") and len(atr_sorted) > 1:
+            below = sum(1 for v in atr_sorted if v < s["atr_pct"])
+            s["vol_percentile"] = round(below / (len(atr_sorted) - 1) * 100)
+        else:
+            s["vol_percentile"] = None
+        r = s.get("expansion_ratio")
+        s["vol_state"] = (
+            None if r is None else
+            "Squeeze" if r <= 0.7 else "Calm" if r <= 0.9 else
+            "Normal" if r <= 1.2 else "Expansion" if r <= 1.6 else "Extreme")
+        a = s.get("atr_pct")
+        s["vol_risk"] = (
+            None if a is None else
+            "Low" if a < 2 else "Moderate" if a < 4 else
+            "High" if a < 6 else "Very High")
 
     adv = sum(1 for s in stocks if s["change_pct"] > 0.05)
     dec = sum(1 for s in stocks if s["change_pct"] < -0.05)
@@ -279,7 +309,7 @@ def broker_features():
 def precompute_phase1():
     """Force-refresh both snapshots (called by daily_update)."""
     cache.clear()
-    snap = _stored("phase1-snapshot-v3", _price_fingerprint(),
+    snap = _stored("phase1-snapshot-v4", _price_fingerprint(),
                    _load_snapshot_uncached, force=True)
     broker = _stored("phase1-broker", _broker_fingerprint(),
                      _broker_features_uncached, force=True)
@@ -762,6 +792,32 @@ def _unusual_volume_page(snap, broker):
                           "Broker Zone before acting."}]
 
 
+def _volatility_page(snap, broker):
+    """Distinct volatility dashboard: summary + heatmap + badges.
+    Informational - no AI Decision, no RSI/Verdict. Stored candles only."""
+    rows = [dict(s) for s in snap["stocks"] if s.get("atr_pct")]
+    rows.sort(key=lambda s: s["atr_pct"], reverse=True)
+    atrs = sorted(s["atr_pct"] for s in rows)
+    top = [dict(s) for s in rows[:12]]
+    max_atr = top[0]["atr_pct"] if top else 1
+    for s in top:
+        s["heat_width"] = round(s["atr_pct"] / max_atr * 100)
+    summary = {
+        "median_atr_pct": statistics.median(atrs) if atrs else None,
+        "most_volatile": rows[0] if rows else None,
+        "squeeze_count": sum(1 for s in rows if s.get("vol_state") == "Squeeze"),
+        "expansion_count": sum(1 for s in rows
+                               if s.get("vol_state") in ("Expansion", "Extreme")),
+        "high_risk_count": sum(1 for s in rows
+                               if s.get("vol_risk") in ("High", "Very High")),
+        "total": len(rows),
+    }
+    return [{"title": "Stocks", "kind": "volatility", "rows": rows,
+             "summary": summary, "heatmap": top,
+             "risk_line": "High ATR% means wide daily swings - stops get "
+                          "hit easily; size positions by volatility."}]
+
+
 def _generic_stock_page(predicate, sort_key, reverse, decision_fn):
     def builder(snap, broker):
         rows = _stock_rows(snap["stocks"], predicate, sort_key, reverse)
@@ -820,16 +876,8 @@ _page("unusual-volume", "Unusual Volume", "Premium Services",
       "Stocks trading at least 2x their 20-day average volume.",
       _unusual_volume_page)
 _page("stock-volatility", "Stock Volatility", "Premium Services",
-      "Annualised volatility from 20-day returns. High volatility = smaller position.",
-      _generic_stock_page(
-          lambda s: s["volatility"] is not None,
-          lambda s: s["volatility"], True,
-          lambda s: _decision(
-              "Very High Volatility" if s["volatility"] >= 80 else
-              "High Volatility" if s["volatility"] >= 50 else "Moderate Volatility",
-              "Trade small / wide stop" if s["volatility"] >= 50 else "Normal size with plan",
-              f"Volatility {s['volatility']:.0f}% annualised.",
-              "High volatility hits stop-loss easily; size position accordingly.")))
+      "ATR%, realised volatility, percentile rank and squeeze/expansion state from stored candles.",
+      _volatility_page)
 _page("circuit-counts", "Circuit Counts", "Premium Services",
       f"Upper/lower near-circuit closes (>= {CIRCUIT_PCT}%) in last ~260 trading days.",
       _generic_stock_page(
@@ -1004,7 +1052,7 @@ def phase1_page(slug, window=1):
                                        "top-gainers-losers", "near-1y-low",
                                        "near-1y-high", "near-alltime-low",
                                        "near-alltime-high", "below-180d-average",
-                                       "unusual-volume")
+                                       "unusual-volume", "stock-volatility")
                      else snap["market"].get("decision"))
     if slug == "broker-top-buy-sell" and broker.get("top", {}).get("decision"):
         page_decision = broker["top"]["decision"]
