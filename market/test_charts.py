@@ -37,7 +37,10 @@ class ChartsSectionTests(TestCase):
     def test_chart_detail_loads_with_signal_and_footprint_shell(self):
         response = self.client.get(reverse("chart_detail", args=["HDL"]))
         self.assertEqual(response.status_code, 200)
-        self.assertContains(response, "Signal")
+        # Alex removed the Signal section and the Market Overview
+        # table below the chart; footprint lives ON the chart.
+        self.assertNotContains(response, "<h2>Signal</h2>")
+        self.assertNotContains(response, "Market Overview")
         self.assertContains(response, "Order Flow (Floorsheet)")
         self.assertContains(response, "will appear here after the")
 
@@ -132,6 +135,20 @@ class FootprintClickTests(TestCase):
         data = response.json()
         self.assertEqual(data["levels"], [])
         self.assertIn("No floorsheet data", data["message"])
+
+    def test_footprint_api_no_date_uses_latest_contract_date(self):
+        # Latest candle (Dec 24) has NO contracts; auto-load must
+        # fall back to Dec 23, the latest date WITH contract data,
+        # instead of showing an empty panel.
+        DailyPrice.objects.create(
+            company=self.company, date=date(2026, 12, 24),
+            open=Decimal("1303"), high=Decimal("1310"),
+            low=Decimal("1295"), close=Decimal("1308"), volume=15000)
+        url = reverse("footprint_api", args=["HDL"])
+        data = self.client.get(url).json()
+        self.assertEqual(data["date"], "2026-12-23")
+        self.assertEqual(len(data["levels"]), 3)
+        self.assertEqual(data["total_buying"], 500)
 
     def test_chart_page_contains_footprint_panel(self):
         response = self.client.get(reverse("chart_detail", args=["HDL"]))
@@ -245,18 +262,18 @@ class FootprintOverviewPanelTests(TestCase):
         self.assertEqual(rows[0]["close"], 105.0)
 
     def test_chart_page_shows_overview_panel_visible(self):
+        # Overview table below chart removed at Alex's request; the
+        # on-chart footprint panel must be present instead.
         response = self.client.get(reverse("chart_detail", args=["HDL"]))
-        self.assertContains(
-            response, "Market Overview &mdash; Last 10 Candles Footprint")
-        self.assertContains(response, "overview-row")
-        self.assertContains(response, 'data-date="2026-12-12"')
-        self.assertContains(response, "Buying Qty")
-        self.assertContains(response, "Selling Qty")
-        self.assertContains(response, "POC (Rs.)")
+        self.assertNotContains(response, "Market Overview")
+        self.assertNotContains(response, "overview-row")
+        self.assertContains(response, "footprint-panel")
+        self.assertContains(response, "Order Flow (Floorsheet)")
 
     def test_overview_empty_without_contracts(self):
         from .charts import footprint_overview
         other = Company.objects.create(symbol="NABIL", name="Nabil Bank")
         self.assertEqual(footprint_overview(other), [])
         response = self.client.get(reverse("chart_detail", args=["NABIL"]))
-        self.assertContains(response, "No floorsheet contract data stored")
+        self.assertContains(response, "footprint-panel")
+        self.assertContains(response, "will appear here after the")

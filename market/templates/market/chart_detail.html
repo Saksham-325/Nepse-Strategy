@@ -19,12 +19,11 @@
 <p id="chart-status">Loading chart...</p>
 <div id="chart-wrap" style="position:relative;background:#0b1220;overflow:visible;padding-bottom:36px;margin-bottom:12px;box-sizing:border-box">
 <div id="chart" style="height:580px;overflow:visible"></div>
-<div id="footprint-panel" style="position:absolute;top:8px;right:76px;width:300px;max-width:calc(100% - 92px);max-height:364px;overflow:hidden;background:rgba(15,23,42,.95);border:1px solid #334155;border-radius:8px;padding:8px;z-index:5;font-size:12px;contain:layout paint">
+<div id="footprint-panel" style="display:block;position:absolute;top:8px;right:76px;width:300px;max-width:calc(100% - 92px);max-height:364px;overflow:hidden;background:rgba(15,23,42,.95);border:1px solid #334155;border-radius:8px;padding:8px;z-index:5;font-size:12px;contain:layout paint">
   <div style="display:flex;justify-content:space-between;align-items:center">
     <strong id="fp-title">Order Flow</strong>
     <span>
       <button id="fp-toggle" title="Minimize / expand" style="background:none;border:none;color:#94a3b8;cursor:pointer;font-size:16px;padding:0 4px">&minus;</button>
-      <button id="fp-close" title="Close" style="background:none;border:none;color:#94a3b8;cursor:pointer;font-size:16px;padding:0 2px">&times;</button>
     </span>
   </div>
   <div id="fp-body" style="color:#94a3b8;margin-top:6px;overflow-y:auto;max-height:322px">Click a candle to see its footprint.</div>
@@ -35,51 +34,6 @@
 <p style="color:#94a3b8;font-size:13px">Green line = support zone, red line = resistance zone.
 Arrows mark recent big candles with strong volume; B/S labels show estimated buyer/seller pressure.</p>
 
-
-<h2>Market Overview &mdash; Last 10 Candles Footprint</h2>
-<p style="color:#94a3b8;font-size:13px">Each candle: buying vs selling quantity from floorsheet contracts (tick-rule side).
-Click any row to open that candle's full footprint at the top right of the chart.</p>
-{% if overview %}
-<div style="overflow-x:auto">
-<table id="overview-table" style="border-collapse:collapse;width:100%;min-width:760px">
-  <tr style="color:#94a3b8;text-align:left;border-bottom:1px solid #334155">
-    <th style="padding:8px 6px">Date</th><th>Close</th>
-    <th style="color:#4ade80">Buying Qty</th><th style="color:#4ade80">Buy %</th>
-    <th style="color:#f472b6">Selling Qty</th><th style="color:#f472b6">Sell %</th>
-    <th>Delta</th><th>POC (Rs.)</th><th>Trades</th>
-  </tr>
-  {% for row in overview %}
-  <tr class="overview-row" data-date="{{ row.date|date:'Y-m-d' }}" title="Click to see this candle footprint"
-      style="cursor:pointer;border-bottom:1px solid #1e293b">
-    <td style="padding:8px 6px"><strong>{{ row.date }}</strong></td>
-    <td>{% if row.close %}{{ row.close }}{% else %}-{% endif %}</td>
-    <td style="color:#22c55e">{{ row.buy_qty }}</td>
-    <td style="color:#22c55e">{{ row.buy_pct }}%</td>
-    <td style="color:#ef4444">{{ row.sell_qty }}</td>
-    <td style="color:#ef4444">{{ row.sell_pct }}%</td>
-    <td><strong style="color:{% if row.delta >= 0 %}#22c55e{% else %}#ef4444{% endif %}">{{ row.delta }}</strong></td>
-    <td>{{ row.poc }}</td>
-    <td>{{ row.trades }}</td>
-  </tr>
-  {% endfor %}
-</table>
-</div>
-{% else %}
-<p style="color:#f59e0b">No floorsheet contract data stored for {{ company.symbol }} yet — the last 10 candles footprint overview will appear here after the daily update imports contract-level floorsheet data.</p>
-{% endif %}
-
-<h2>Signal</h2>
-<table style="border-collapse:collapse;min-width:340px">
-  <tr><td style="padding:8px 16px 8px 0;color:#94a3b8">Signal</td><td><strong>{{ signal.signal }}</strong></td></tr>
-  <tr><td style="padding:8px 16px 8px 0;color:#94a3b8">Action</td><td>{{ signal.action }}</td></tr>
-  <tr><td style="padding:8px 16px 8px 0;color:#94a3b8">Buyers</td><td style="color:#22c55e">{{ signal.buyers_pct }}%</td></tr>
-  <tr><td style="padding:8px 16px 8px 0;color:#94a3b8">Sellers</td><td style="color:#ef4444">{{ signal.sellers_pct }}%</td></tr>
-  <tr><td style="padding:8px 16px 8px 0;color:#94a3b8">Support</td><td>{% if signal.support %}Rs. {{ signal.support }}{% else %}-{% endif %}</td></tr>
-  <tr><td style="padding:8px 16px 8px 0;color:#94a3b8">Resistance</td><td>{% if signal.resistance %}Rs. {{ signal.resistance }}{% else %}-{% endif %}</td></tr>
-  <tr><td style="padding:8px 16px 8px 0;color:#94a3b8">Stop Loss</td><td>{% if signal.stop_loss %}Rs. {{ signal.stop_loss }}{% else %}-{% endif %}</td></tr>
-</table>
-<p style="color:#64748b;font-size:12px">Buy%/Sell% is an estimate from where the candle closed inside its range.
-It is not tick-level order flow. Backtest before using any signal for real money.</p>
 
 <h2>Order Flow (Floorsheet)</h2>
 {% if footprint %}
@@ -248,7 +202,6 @@ loadChart("daily");
 const fpPanel = document.getElementById("footprint-panel");
 const fpTitle = document.getElementById("fp-title");
 const fpBody = document.getElementById("fp-body");
-document.getElementById("fp-close").addEventListener("click", () => fpPanel.style.display = "none");
 const fpToggle = document.getElementById("fp-toggle");
 fpToggle.addEventListener("click", () => {
   const collapsed = fpBody.style.display === "none";
@@ -337,12 +290,6 @@ chart.subscribeClick(param => {
   loadFootprint(day);
 });
 
-document.querySelectorAll(".overview-row").forEach(row => {
-  row.addEventListener("click", () => {
-    loadFootprint(row.dataset.date);
-    document.getElementById("chart-wrap").scrollIntoView({behavior: "smooth", block: "start"});
-  });
-});
-loadFootprint("");  // auto-load latest candle date
+loadFootprint("");  // auto-load latest date WITH contract data
 </script>
 {% endblock %}

@@ -870,9 +870,7 @@ def chart_detail(request, symbol):
 
     from .charts import (
         big_candle_markers,
-        chart_signal,
         floorsheet_footprint,
-        footprint_overview,
         support_resistance,
     )
 
@@ -896,14 +894,12 @@ def chart_detail(request, symbol):
         "latest": prices[-1] if prices else None,
         "supports": supports,
         "resistances": resistances,
-        "signal": chart_signal(candles, supports, resistances),
         "markers_json": _json.dumps(big_candle_markers(candles)),
         "zones_json": _json.dumps(
             [{"price": z["price"], "kind": "support"} for z in supports]
             + [{"price": z["price"], "kind": "resistance"} for z in resistances]
         ),
         "footprint": floorsheet_footprint(company),
-        "overview": footprint_overview(company, days=10),
         "adjustments": adjustments,
     }
     return render(request, "market/chart_detail.html", context)
@@ -913,8 +909,10 @@ def footprint_api(request, symbol):
     """Order-flow footprint JSON for one symbol on one day.
 
     GET /api/charts/<symbol>/footprint/?date=YYYY-MM-DD
-    Without date, uses the latest candle date. Empty levels with an
-    honest message when no contract floorsheet was imported that day.
+    Without date, uses the latest date WITH stored contract data for
+    this symbol (the latest candle may have no contracts imported
+    yet, which made the on-chart panel look removed). Empty levels
+    with an honest message when no contract floorsheet exists.
     """
     from datetime import date as _date
 
@@ -933,12 +931,19 @@ def footprint_api(request, symbol):
                 status=400,
             )
     else:
-        latest = company.prices.order_by("-date").first()
-        if not latest:
+        day = (
+            company.floorsheet_contracts.order_by("-date")
+            .values_list("date", flat=True).first()
+        )
+        if not day:
+            latest = company.prices.order_by("-date").first()
             return JsonResponse(
-                {"symbol": company.symbol, "levels": [],
-                 "message": "No price history available yet."})
-        day = latest.date
+                {"symbol": company.symbol,
+                 "date": latest.date.isoformat() if latest else "",
+                 "levels": [], "candle": None,
+                 "message": "No floorsheet contract data stored for "
+                            "this stock yet. It appears after the daily "
+                            "update imports contract-level floorsheet."})
     return JsonResponse(footprint_for_date(company, day))
 
 
