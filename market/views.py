@@ -811,6 +811,21 @@ def phase1_page(request, slug):
         if query:
             rows = [r for r in rows if query in r["symbol"].upper()
                     or query in (r.get("name") or "").upper()]
+        sr_filter = ""
+        if slug == "support-resistance":
+            sr_filter = request.GET.get("sr_filter") or ""
+            sr_filters = {
+                "near-support": lambda r: r.get("sr_status") == "Near Support",
+                "near-resistance": lambda r: r.get("sr_status") == "Near Resistance",
+                "breakout-watch": lambda r: r.get("sr_status") in ("Breakout Watch", "Breakout"),
+                "breakdown-watch": lambda r: r.get("sr_status") in ("Breakdown Watch", "Breakdown"),
+                "strong-support": lambda r: bool(r.get("support_zone")) and r["support_zone"].get("strength") == "Strong",
+                "strong-resistance": lambda r: bool(r.get("resistance_zone")) and r["resistance_zone"].get("strength") == "Strong",
+            }
+            if sr_filter in sr_filters:
+                rows = [r for r in rows if sr_filters[sr_filter](r)]
+            else:
+                sr_filter = ""
         sort = request.GET.get("sort") or (
             "ratio" if slug == "unusual-volume"
             else "atr" if slug == "stock-volatility"
@@ -839,7 +854,8 @@ def phase1_page(request, slug):
                       reverse=sort in ("change", "volume", "opposite", "ratio", "atr", "realized", "range", "percentile", "expansion", "strength"))
         page = Paginator(rows, 50).get_page(request.GET.get("page"))
         context.update({"section": section, "page_obj": page,
-                        "query": query, "sort": sort, "total": len(rows)})
+                        "query": query, "sort": sort, "total": len(rows),
+                        "sr_filter": sr_filter})
     return render(request, template, context)
 
 

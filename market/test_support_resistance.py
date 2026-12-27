@@ -103,6 +103,12 @@ class SupportResistancePageTests(TestCase):
         for absent in ("AI Decision", "Verdict", "Why / Risk", "MFCO",
                        "How to read this page"):
             self.assertNotContains(response, absent)
+        for css in ("minmax(min(160px,100%),1fr)",
+                    "@media (max-width:900px)",
+                    "@media (max-width:640px)",
+                    "grid-template-columns:repeat(2,1fr)",
+                    ".controls{flex-direction:column"):
+            self.assertContains(response, css)
 
     def test_search(self):
         response = self.client.get(
@@ -113,3 +119,23 @@ class SupportResistancePageTests(TestCase):
             reverse("phase1_page", args=["support-resistance"]),
             {"q": "ZZZZ"})
         self.assertNotContains(response, "RANGECO")
+
+    def test_cards_clickable_filter_active_and_clear(self):
+        url = reverse("phase1_page", args=["support-resistance"])
+        response = self.client.get(url)
+        for key in ("near-support", "near-resistance", "breakout-watch",
+                    "breakdown-watch", "strong-support",
+                    "strong-resistance"):
+            self.assertContains(response, f"sr_filter={key}")
+        # RANGECO closes at 102, near its ~100 support.
+        response = self.client.get(url, {"sr_filter": "near-support"})
+        self.assertContains(response, "RANGECO")
+        self.assertContains(response, "sr-card active")
+        self.assertContains(response, "Clear filter")
+        response = self.client.get(url, {"sr_filter": "near-resistance"})
+        self.assertNotContains(response, "RANGECO")
+        self.assertContains(response, "No stocks in this filter")
+        # Invalid filter is ignored, not an error or empty page.
+        response = self.client.get(url, {"sr_filter": "bogus"})
+        self.assertContains(response, "RANGECO")
+        self.assertNotContains(response, "Clear filter")

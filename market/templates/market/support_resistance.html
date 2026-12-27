@@ -4,10 +4,13 @@
 <style>
 .sr-head{display:flex;justify-content:space-between;gap:16px;align-items:end;flex-wrap:wrap}.sr-head h1{margin:0}
 .risk-line{color:var(--orange,#f59e0b);font-weight:600;margin:10px 0 14px}
-.controls{display:flex;gap:10px;flex-wrap:wrap;margin:14px 0;align-items:center}
-.controls input,.controls select,.controls button{padding:10px 12px;border-radius:10px;border:1px solid var(--border);background:var(--panel);color:var(--text)}
-.sr-cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px;margin:14px 0}
-.sr-card{border:1px solid var(--border);border-radius:14px;padding:14px;background:var(--panel)}
+.controls{display:flex;gap:10px;flex-wrap:wrap;margin:14px 0;align-items:center;max-width:100%}
+.controls input,.controls select,.controls button{padding:10px 12px;border-radius:10px;border:1px solid var(--border);background:var(--panel);color:var(--text);box-sizing:border-box;max-width:100%}
+.controls input{flex:1 1 220px;min-width:0}.controls select{flex:0 1 220px;min-width:0}.controls button{flex:0 0 auto}
+.sr-cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(160px,100%),1fr));gap:12px;margin:14px 0;max-width:100%}
+.sr-card{display:block;text-decoration:none;color:inherit;border:1px solid var(--border);border-radius:14px;padding:14px;background:var(--panel);box-sizing:border-box;min-width:0;overflow-wrap:break-word;cursor:pointer;transition:border-color .15s,transform .15s}
+.sr-card:hover{border-color:#38bdf8;transform:translateY(-1px)}
+.sr-card.active{border-color:#38bdf8;outline:2px solid rgba(56,189,248,.55);background:rgba(56,189,248,.10)}
 .sr-card .label{color:var(--muted,#94a3b8);font-size:.8rem;text-transform:uppercase;letter-spacing:.04em}
 .sr-card .value{font-size:1.7rem;font-weight:800;margin:4px 0}
 .sr-card .sub{color:var(--muted,#94a3b8);font-size:.85rem}
@@ -23,21 +26,25 @@ td.num,th.num{text-align:right}
 .st-breakdown-watch,.st-breakdown{background:rgba(239,68,68,.25);color:#fca5a5}
 .st-mid-range{background:rgba(148,163,184,.18);color:#cbd5e1}
 .method{color:var(--muted,#94a3b8);font-size:.85rem;line-height:1.55;margin-top:14px}
+@media (max-width:900px){.sr-cards{grid-template-columns:repeat(3,1fr)}}
+@media (max-width:640px){.sr-cards{grid-template-columns:repeat(2,1fr);gap:10px}.sr-card{padding:12px}.sr-card .value{font-size:1.35rem}.sr-card .label{font-size:.72rem}.sr-card .sub{font-size:.78rem}.controls{flex-direction:column;align-items:stretch}.controls input,.controls select,.controls button{width:100%;flex:1 1 auto}}
+@media (max-width:360px){.sr-cards{grid-template-columns:1fr}}
 </style>
 <div class="sr-head"><div><p class="muted">Premium Services</p><h1>{{ page.title }}</h1>
 <p class="muted">{{ page.description }}</p></div>
 <p class="muted">Data as of: <strong>{{ latest_date|default:"no data" }}</strong> · {{ total }} stocks</p></div>
 <p class="risk-line">{{ section.risk_line }}</p>
 <div class="sr-cards">
-<div class="sr-card"><div class="label">Near Support</div><div class="value sup">{{ section.summary.near_support }}</div><div class="sub">within 3% of support</div></div>
-<div class="sr-card"><div class="label">Near Resistance</div><div class="value res">{{ section.summary.near_resistance }}</div><div class="sub">within 3% of resistance</div></div>
-<div class="sr-card"><div class="label">Breakout Watch</div><div class="value">{{ section.summary.breakout_watch }}</div><div class="sub">near resistance + volume, or broken out</div></div>
-<div class="sr-card"><div class="label">Breakdown Watch</div><div class="value">{{ section.summary.breakdown_watch }}</div><div class="sub">near support + selling volume, or broken down</div></div>
-<div class="sr-card"><div class="label">Strong Support</div><div class="value sup">{{ section.summary.strong_support }}</div><div class="sub">strength score 70+</div></div>
-<div class="sr-card"><div class="label">Strong Resistance</div><div class="value res">{{ section.summary.strong_resistance }}</div><div class="sub">strength score 70+</div></div>
+<a class="sr-card{% if sr_filter == 'near-support' %} active{% endif %}" href="?{% if sr_filter != 'near-support' %}sr_filter=near-support&{% endif %}q={{ query|urlencode }}&sort={{ sort }}" title="Filter: Near Support"><div class="label">Near Support</div><div class="value sup">{{ section.summary.near_support }}</div><div class="sub">within 3% of support</div></a>
+<a class="sr-card{% if sr_filter == 'near-resistance' %} active{% endif %}" href="?{% if sr_filter != 'near-resistance' %}sr_filter=near-resistance&{% endif %}q={{ query|urlencode }}&sort={{ sort }}" title="Filter: Near Resistance"><div class="label">Near Resistance</div><div class="value res">{{ section.summary.near_resistance }}</div><div class="sub">within 3% of resistance</div></a>
+<a class="sr-card{% if sr_filter == 'breakout-watch' %} active{% endif %}" href="?{% if sr_filter != 'breakout-watch' %}sr_filter=breakout-watch&{% endif %}q={{ query|urlencode }}&sort={{ sort }}" title="Filter: Breakout Watch"><div class="label">Breakout Watch</div><div class="value">{{ section.summary.breakout_watch }}</div><div class="sub">near resistance + volume, or broken out</div></a>
+<a class="sr-card{% if sr_filter == 'breakdown-watch' %} active{% endif %}" href="?{% if sr_filter != 'breakdown-watch' %}sr_filter=breakdown-watch&{% endif %}q={{ query|urlencode }}&sort={{ sort }}" title="Filter: Breakdown Watch"><div class="label">Breakdown Watch</div><div class="value">{{ section.summary.breakdown_watch }}</div><div class="sub">near support + selling volume, or broken down</div></a>
+<a class="sr-card{% if sr_filter == 'strong-support' %} active{% endif %}" href="?{% if sr_filter != 'strong-support' %}sr_filter=strong-support&{% endif %}q={{ query|urlencode }}&sort={{ sort }}" title="Filter: Strong Support"><div class="label">Strong Support</div><div class="value sup">{{ section.summary.strong_support }}</div><div class="sub">strength score 70+</div></a>
+<a class="sr-card{% if sr_filter == 'strong-resistance' %} active{% endif %}" href="?{% if sr_filter != 'strong-resistance' %}sr_filter=strong-resistance&{% endif %}q={{ query|urlencode }}&sort={{ sort }}" title="Filter: Strong Resistance"><div class="label">Strong Resistance</div><div class="value res">{{ section.summary.strong_resistance }}</div><div class="sub">strength score 70+</div></a>
 </div>
 
 <form class="controls" method="get">
+{% if sr_filter %}<input type="hidden" name="sr_filter" value="{{ sr_filter }}">{% endif %}
 <input type="search" name="q" value="{{ query }}" placeholder="Search symbol or company">
 <select name="sort">
 <option value="nearest" {% if sort == "nearest" %}selected{% endif %}>Nearest level first</option>
@@ -49,7 +56,7 @@ td.num,th.num{text-align:right}
 <option value="symbol" {% if sort == "symbol" %}selected{% endif %}>Symbol A–Z</option>
 </select>
 <button type="submit">Search</button>
-{% if query %}<a href="{% url 'phase1_page' 'support-resistance' %}">Clear</a>{% endif %}
+{% if sr_filter %}<a href="?q={{ query|urlencode }}&sort={{ sort }}">Clear filter</a>{% endif %}{% if query %}<a href="{% url 'phase1_page' 'support-resistance' %}{% if sr_filter %}?sr_filter={{ sr_filter }}{% endif %}">Clear search</a>{% endif %}
 </form>
 
 <div style="overflow-x:auto"><table>
@@ -76,13 +83,13 @@ td.num,th.num{text-align:right}
 <div class="bar"><div class="fill fill-res" style="width:{{ s.resistance_zone.score }}%"></div></div>{% else %}—{% endif %}</td>
 <td>{% if s.sr_status %}<span class="badge-status st-{{ s.sr_status|slugify }}">{{ s.sr_status }}</span>{% else %}—{% endif %}</td>
 </tr>
-{% empty %}<tr><td colspan="10">No support/resistance zones{% if query %} matching “{{ query }}”{% endif %}.</td></tr>{% endfor %}
+{% empty %}<tr><td colspan="10">No stocks{% if sr_filter %} in this filter{% endif %}{% if query %} matching “{{ query }}”{% endif %}.</td></tr>{% endfor %}
 </table></div>
 
 <p class="muted">
-{% if page_obj.has_previous %}<a href="?page={{ page_obj.previous_page_number }}&q={{ query|urlencode }}&sort={{ sort }}">← Previous</a>{% endif %}
+{% if page_obj.has_previous %}<a href="?page={{ page_obj.previous_page_number }}&q={{ query|urlencode }}&sort={{ sort }}{% if sr_filter %}&sr_filter={{ sr_filter }}{% endif %}">← Previous</a>{% endif %}
 Page {{ page_obj.number }} of {{ page_obj.paginator.num_pages }}
-{% if page_obj.has_next %}<a href="?page={{ page_obj.next_page_number }}&q={{ query|urlencode }}&sort={{ sort }}">Next →</a>{% endif %}
+{% if page_obj.has_next %}<a href="?page={{ page_obj.next_page_number }}&q={{ query|urlencode }}&sort={{ sort }}{% if sr_filter %}&sr_filter={{ sr_filter }}{% endif %}">Next →</a>{% endif %}
 </p>
 <p class="method">Method: swing highs/lows (3-candle pivots) from the last 250 trading days of bonus/right-adjusted candles, clustered within 0.5×ATR into zones. Strength combines touches, touch volume vs 60-day average, recency and confluence with 20/60/250-day extremes and round numbers. Latest prices are unadjusted real traded levels. Stocks without a clear zone are not shown — no level is invented.</p>
 {% endblock %}
