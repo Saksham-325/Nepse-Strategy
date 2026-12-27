@@ -11,10 +11,6 @@
 .sr-card .label{color:var(--muted,#94a3b8);font-size:.8rem;text-transform:uppercase;letter-spacing:.04em}
 .sr-card .value{font-size:1.7rem;font-weight:800;margin:4px 0}
 .sr-card .sub{color:var(--muted,#94a3b8);font-size:.85rem}
-.guide{border:1px solid var(--border);border-radius:14px;padding:14px 16px;background:var(--panel);margin:14px 0}
-.guide summary{cursor:pointer;font-weight:700}
-.guide-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:12px;margin-top:12px}
-.guide-item h3{margin:0 0 6px;font-size:.95rem}.guide-item p{margin:0;color:var(--muted,#94a3b8);line-height:1.5;font-size:.9rem}
 td.num,th.num{text-align:right}
 .zone{font-weight:700;white-space:nowrap}.zone-sub{color:var(--muted,#94a3b8);font-size:.8rem;white-space:nowrap}
 .sup{color:#34d399}.res{color:#f87171}
@@ -32,19 +28,6 @@ td.num,th.num{text-align:right}
 <p class="muted">{{ page.description }}</p></div>
 <p class="muted">Data as of: <strong>{{ latest_date|default:"no data" }}</strong> · {{ total }} stocks</p></div>
 <p class="risk-line">{{ section.risk_line }}</p>
-
-<details class="guide" open>
-<summary>How to read this page</summary>
-<div class="guide-grid">
-<div class="guide-item"><h3>1. Support zone</h3><p>Price area below the market where buyers stepped in before. Example: support Rs. 480–490 means falls stopped there earlier — a zone, not one exact price.</p></div>
-<div class="guide-item"><h3>2. Resistance zone</h3><p>Price area above the market where sellers pushed price down before. Price often slows or reverses near resistance until a strong breakout closes above it.</p></div>
-<div class="guide-item"><h3>3. Distance %</h3><p>How far price must move to reach the nearest edge of the zone. 2% means the level is close and worth watching now; 15% means it is far away.</p></div>
-<div class="guide-item"><h3>4. Strength</h3><p>Score from how many times price touched the zone, volume on those touches, how recent they are, and confluence with 20/60/250-day highs-lows and round numbers. Strong ≥ 70, Moderate ≥ 45, Weak below that.</p></div>
-<div class="guide-item"><h3>5. Status</h3><p>Near Support / Near Resistance = within 3% of a zone. Breakout Watch = near resistance with 1.5x+ volume. Breakdown Watch = near support, falling, with 1.5x+ volume. Mid-Range = no level nearby.</p></div>
-<div class="guide-item"><h3>6. Zone width</h3><p>How wide the zone is in %. A narrow zone is a precise level; a wide zone means price reacted across a broader area, so use the whole band, not the center alone.</p></div>
-</div>
-</details>
-
 <div class="sr-cards">
 <div class="sr-card"><div class="label">Near Support</div><div class="value sup">{{ section.summary.near_support }}</div><div class="sub">within 3% of support</div></div>
 <div class="sr-card"><div class="label">Near Resistance</div><div class="value res">{{ section.summary.near_resistance }}</div><div class="sub">within 3% of resistance</div></div>

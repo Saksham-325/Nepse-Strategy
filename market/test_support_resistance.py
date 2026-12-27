@@ -93,14 +93,15 @@ class SupportResistancePageTests(TestCase):
         response = self.client.get(
             reverse("phase1_page", args=["support-resistance"]))
         self.assertEqual(response.status_code, 200)
-        for text in ("Support / Resistance Table", "How to read this page",
+        for text in ("Support / Resistance Table",
                      "Near Support", "Near Resistance", "Breakout Watch",
                      "Breakdown Watch", "Support Zone", "Resistance Zone",
                      "Strength", "touches", "Data as of",
                      "Levels are zones, not exact prices",
                      "pivot", "RANGECO"):
             self.assertContains(response, text)
-        for absent in ("AI Decision", "Verdict", "Why / Risk", "MFCO"):
+        for absent in ("AI Decision", "Verdict", "Why / Risk", "MFCO",
+                       "How to read this page"):
             self.assertNotContains(response, absent)
 
     def test_search(self):
