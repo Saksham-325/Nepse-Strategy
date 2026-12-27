@@ -103,7 +103,8 @@
 <h3>{{ category }}</h3>
 <div class="grid">
 {% for label, slug in items %}
-{% if slug == "broker-heatmap-existing" %}<a class="card card-link" href="{% url 'broker_heatmap' %}"><h3>{{ label }}</h3><p class="open">Open →</p></a>
+{% if slug == "daily-candle-footprint" %}<a class="card card-link" href="{% url 'daily_candle_footprint' %}"><h3>{{ label }}</h3><p class="open">Open →</p></a>
+{% elif slug == "broker-heatmap-existing" %}<a class="card card-link" href="{% url 'broker_heatmap' %}"><h3>{{ label }}</h3><p class="open">Open →</p></a>
 {% elif slug %}<a class="card card-link" href="{% url 'phase1_page' slug %}"><h3>{{ label }}</h3><p class="open">Open →</p></a>
 {% else %}<a class="card card-link" href="{% url 'broker_zone' %}"><h3>{{ label }}</h3><p class="open">Open →</p></a>{% endif %}
 {% endfor %}

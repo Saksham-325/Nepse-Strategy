@@ -1,0 +1,175 @@
+from datetime import date, timedelta
+from decimal import Decimal
+
+from django.test import TestCase
+from django.urls import reverse
+
+from .footprint_daily import ACCURACY_NOTE, accuracy_summary, analyze_stock
+from .models import Broker, Company, DailyPrice, FloorsheetContract
+
+
+def levels(buying, selling, rate=100.0, trades=30):
+    return [{"rate": rate, "buying_qty": buying, "selling_qty": selling,
+             "trades": trades, "total_qty": buying + selling}]
+
+
+class FootprintScoringTests(TestCase):
+    def test_strong_buying_green_candle_is_buy_setup(self):
+        candle = {"open": 100, "high": 106, "low": 99, "close": 105,
+                  "volume": 30000}
+        row = analyze_stock(levels(8000, 2000, rate=102), candle,
+                            volume_ratio=2.0)
+        self.assertIn(row["decision"], ("Buy Setup", "Strong Buy Setup"))
+        self.assertGreaterEqual(row["score"], 62)
+        self.assertTrue(row["reasons"])
+        self.assertIsNotNone(row["entry"])
+        self.assertLess(row["stop"], row["entry"])
+        self.assertGreater(row["target"], row["entry"])
+
+    def test_strong_selling_red_candle_is_avoid(self):
+        candle = {"open": 105, "high": 106, "low": 99, "close": 100,
+                  "volume": 30000}
+        row = analyze_stock(levels(1500, 8500, rate=103), candle,
+                            volume_ratio=2.0)
+        self.assertIn(row["decision"], ("Avoid", "Strong Avoid"))
+        self.assertIsNone(row["entry"])
+
+    def test_buying_absorption_detected(self):
+        candle = {"open": 102, "high": 105, "low": 95, "close": 104,
+                  "volume": 20000}
+        lv = [
+            {"rate": 96.0, "buying_qty": 4000, "selling_qty": 3000,
+             "trades": 20, "total_qty": 7000},
+            {"rate": 104.0, "buying_qty": 1500, "selling_qty": 500,
+             "trades": 10, "total_qty": 2000},
+        ]
+        row = analyze_stock(lv, candle)
+        self.assertEqual(row["absorption"], "Buying absorption at lows")
+        self.assertTrue(any("absorption" in r for r in row["reasons"]))
+
+    def test_low_liquidity_capped_at_watch(self):
+        candle = {"open": 100, "high": 106, "low": 99, "close": 105,
+                  "volume": 300}
+        row = analyze_stock(levels(240, 60, rate=102, trades=5), candle)
+        self.assertEqual(row["decision"], "Watch")
+        self.assertTrue(any("Low liquidity" in r for r in row["reasons"]))
+
+    def test_poc_is_max_volume_level(self):
+        candle = {"open": 100, "high": 106, "low": 99, "close": 104,
+                  "volume": 20000}
+        lv = levels(1000, 1000, rate=100) + levels(5000, 1000, rate=103)
+        row = analyze_stock(lv, candle)
+        self.assertEqual(row["poc"], 103.0)
+        self.assertGreater(row["close_vs_poc_pct"], 0)
+
+
+class DailyFootprintPageTests(TestCase):
+    def setUp(self):
+        self.company = Company.objects.create(
+            symbol="HDL", name="Himalayan Distillery Limited",
+            sector="Manufacturing And Processing")
+        self.buyer = Broker.objects.create(code="1", name="Buyer")
+        self.seller = Broker.objects.create(code="2", name="Seller")
+        self.day = date(2026, 12, 23)
+        for i in range(25):
+            DailyPrice.objects.create(
+                company=self.company, date=self.day - timedelta(days=25 - i),
+                open=Decimal("1000"), high=Decimal("1010"),
+                low=Decimal("990"), close=Decimal("1005"), volume=10000)
+        DailyPrice.objects.create(
+            company=self.company, date=self.day, open=Decimal("1000"),
+            high=Decimal("1030"), low=Decimal("995"),
+            close=Decimal("1025"), volume=30000)
+        # Rising rates -> tick rule classifies as buying.
+        for i in range(40):
+            FloorsheetContract.objects.create(
+                company=self.company, date=self.day,
+                contract_id=f"C{i}", buyer_broker=self.buyer,
+                seller_broker=self.seller, quantity=200,
+                rate=Decimal("1000") + Decimal(i))
+
+    def test_page_loads_with_decision_and_reasons(self):
+        response = self.client.get(reverse("daily_candle_footprint"))
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, "Daily Candle Footprint")
+        self.assertContains(response, "HDL")
+        self.assertContains(response, "buying pressure")
+        self.assertContains(response, reverse("chart_detail", args=["HDL"]))
+
+    def test_page_honest_accuracy_note_without_history(self):
+        response = self.client.get(reverse("daily_candle_footprint"))
+        self.assertContains(response, "not enough history yet")
+        self.assertNotContains(response, "90%")
+        summary = accuracy_summary()
+        self.assertEqual(summary["note"], ACCURACY_NOTE)
+        self.assertEqual(summary["contract_days"], 1)
+
+    def test_page_search_filter(self):
+        response = self.client.get(
+            reverse("daily_candle_footprint"), {"q": "NOPE"})
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, "No stock matched")
+
+    def test_nav_and_market_menu_link(self):
+        response = self.client.get(reverse("daily_candle_footprint"))
+        self.assertContains(response, reverse("daily_candle_footprint"))
+        market = self.client.get(reverse("phase1_page", args=["market"]))
+        self.assertContains(market, "Daily Footprint")
+        self.assertContains(market, reverse("daily_candle_footprint"))
+        menu = self.client.get(
+            reverse("phase1_page", args=["market-toppers"]))
+        self.assertContains(menu, "Daily Candle Footprint")
+
+    def test_page_without_contract_data(self):
+        FloorsheetContract.objects.all().delete()
+        response = self.client.get(reverse("daily_candle_footprint"))
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, "No floorsheet contract data")
+
+
+class MultiDayFootprintTests(TestCase):
+    def setUp(self):
+        self.company = Company.objects.create(
+            symbol="ECL", name="Test Hydro", sector="Hydro Power")
+        self.buyer = Broker.objects.create(code="1", name="Buyer")
+        self.seller = Broker.objects.create(code="2", name="Seller")
+        self.latest = date(2026, 12, 23)
+        # 3 contract days of strong buying, rising price/POC.
+        for offset, base in [(2, 100), (1, 103), (0, 106)]:
+            day = self.latest - timedelta(days=offset)
+            DailyPrice.objects.create(
+                company=self.company, date=day, open=Decimal(base),
+                high=Decimal(base + 6), low=Decimal(base - 1),
+                close=Decimal(base + 5), volume=30000)
+            rate = Decimal(base)
+            for i in range(30):
+                rate += Decimal("0.2")  # rising rates = buying tick rule
+                FloorsheetContract.objects.create(
+                    company=self.company, date=day,
+                    buyer_broker=self.buyer, seller_broker=self.seller,
+                    quantity=200, rate=rate)
+
+    def test_multi_day_combines_days_and_reports_honestly(self):
+        from .footprint_daily import analyze_multi_day
+        rows, days_available, window = analyze_multi_day()
+        self.assertEqual((days_available, window), (3, 10))
+        self.assertEqual(len(rows), 1)
+        row = rows[0]
+        self.assertEqual(row["days_used"], 3)
+        self.assertGreater(row["cum_delta_pct"], 0)
+        self.assertEqual(row["positive_days"], 3)
+        self.assertIsNotNone(row["poc_migration_pct"])
+        self.assertTrue(any("3-day cumulative delta" in r
+                            for r in row["reasons"]))
+
+    def test_page_shows_days_of_window(self):
+        response = self.client.get(reverse("daily_candle_footprint"))
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, "3 of 10")
+        self.assertContains(response, "3/10")
+
+    def test_short_history_note_on_chart(self):
+        response = self.client.get(
+            reverse("chart_detail", args=["ECL"]))
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, "Only 3 candles stored")

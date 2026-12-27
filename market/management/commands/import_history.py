@@ -20,11 +20,27 @@ DATASET_URL = (
 
 def parse_decimal(value):
     try:
-        if value is None or str(value).strip().lower() in ("", "nan", "none"):
+        if value is None or str(value).strip().lower() in (
+                "", "nan", "none", "inf", "-inf", "+inf", "infinity"):
             return None
-        return Decimal(str(value).strip())
+        number = Decimal(str(value).strip())
+        # Dataset contains inf/nan (e.g. per_change when previous
+        # close was 0); Decimal('inf') parses but crashes on save.
+        return number if number.is_finite() else None
     except InvalidOperation:
         return None
+
+
+def parse_per_change(value):
+    """per_change safe for DailyPrice.per_change (max_digits=8).
+
+    Non-finite or absurd values become None (unknown), never a
+    crash; the candle itself is still stored/backfilled around it.
+    """
+    number = parse_decimal(value)
+    if number is None or not (-100 < number < 1000000):
+        return None
+    return number
 
 
 def parse_int(value):
@@ -98,6 +114,7 @@ class Command(BaseCommand):
                 low=low_price,
                 close=close_price,
                 volume=parse_int(row.get("traded_quantity")),
+                per_change=parse_per_change(row.get("per_change")),
                 turnover=parse_decimal(row.get("traded_amount")),
                 source=DailyPrice.Source.DATASET,
             )
@@ -115,6 +132,7 @@ class Command(BaseCommand):
                 "low",
                 "close",
                 "volume",
+                "per_change",
                 "turnover",
                 "source",
             ],

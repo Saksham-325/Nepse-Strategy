@@ -945,6 +945,7 @@ MENU = [
     ("Market Information", [
         ("Market Overview", "market"), ("Market Toppers", "market-toppers"),
         ("Top Gainers / Losers", "top-gainers-losers"),
+        ("Daily Candle Footprint", "daily-candle-footprint"),
     ]),
     ("Broker Zone", [
         ("Accumulation / Distribution", None),  # existing broker_zone

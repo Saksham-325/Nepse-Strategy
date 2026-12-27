@@ -177,3 +177,34 @@ class CandlesApiLightTests(TestCase):
         response = self.client.get(reverse("chart_detail", args=["SMTH"]))
         self.assertContains(response, "CrosshairMode.Normal")
         self.assertContains(response, "light=1")
+
+    def test_chart_date_axis_shows_day_and_month(self):
+        response = self.client.get(reverse("chart_detail", args=["SMTH"]))
+        # Bottom axis formatter: day + month, e.g. "23 Dec".
+        self.assertContains(response, "tickMarkFormatter")
+        self.assertContains(response, "MONTHS[p.month - 1]")
+        self.assertContains(response, "timeVisible: false")
+        self.assertContains(response, "secondsVisible: false")
+        # Crosshair label: full date, e.g. "23 Dec 2026".
+        self.assertContains(response, "crosshairDateFormatter")
+        self.assertContains(response, 'dateFormat: "dd MMM yyyy"')
+        # Readable axis text on the dark theme.
+        self.assertContains(response, "fontSize: 12")
+        # Candles API sends "YYYY-MM-DD" strings: formatter must parse
+        # them (string * 1000 gave "undefined NaN" on the axis) and
+        # fall back to "" instead of ever rendering NaN/undefined.
+        self.assertContains(response, 'typeof time === "string"')
+        self.assertContains(response, "if (!p) return")
+        # Full Screen button + resize handling.
+        self.assertContains(response, "Full Screen")
+        self.assertContains(response, "requestFullscreen")
+        self.assertContains(response, "fullscreenchange")
+        # Date labels must not clip at the bottom edge: wrapper keeps
+        # 28px padding under the chart, chart height includes axis
+        # room, fullscreen subtracts the same 28px.
+        self.assertContains(response, "padding-bottom:36px")
+        self.assertContains(response, "overflow:visible")
+        self.assertContains(response, "height:580px")
+        self.assertContains(response, "window.innerHeight - 64")
+        self.assertContains(response, "autoSize: true")
+        self.assertContains(response, "minimumHeight: 44")

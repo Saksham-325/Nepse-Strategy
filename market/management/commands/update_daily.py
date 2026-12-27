@@ -9,11 +9,27 @@ from nepsepy import NepseClient
 
 def parse_decimal(value):
     try:
-        if value is None or str(value).strip().lower() in ("", "nan", "none"):
+        if value is None or str(value).strip().lower() in (
+                "", "nan", "none", "inf", "-inf", "+inf", "infinity"):
             return None
-        return Decimal(str(value).strip())
+        number = Decimal(str(value).strip())
+        # Dataset contains inf/nan (e.g. per_change when previous
+        # close was 0); Decimal('inf') parses but crashes on save.
+        return number if number.is_finite() else None
     except InvalidOperation:
         return None
+
+
+def parse_per_change(value):
+    """per_change safe for DailyPrice.per_change (max_digits=8).
+
+    Non-finite or absurd values become None (unknown), never a
+    crash; the candle itself is still stored/backfilled around it.
+    """
+    number = parse_decimal(value)
+    if number is None or not (-100 < number < 1000000):
+        return None
+    return number
 
 
 class Command(BaseCommand):
@@ -70,6 +86,10 @@ class Command(BaseCommand):
                     low=low_price,
                     close=close_price,
                     volume=int(row.get("totalTradedQuantity") or 0),
+                    per_change=parse_per_change(
+                        row.get("percentageChange")
+                        or row.get("percentage_change")
+                        or row.get("perChange")),
                     turnover=parse_decimal(row.get("totalTradedValue")),
                     source=DailyPrice.Source.NEPSE,
                 )
@@ -86,6 +106,7 @@ class Command(BaseCommand):
                 "low",
                 "close",
                 "volume",
+                "per_change",
                 "turnover",
                 "source",
             ],

@@ -10,6 +10,8 @@ urlpatterns = [
     path("scanner/", views.scanner, name="scanner"),
     path("charts/", views.charts_home, name="charts_home"),
     path("charts/<path:symbol>/", views.chart_detail, name="chart_detail"),
+    path("market/daily-candle-footprint/", views.daily_candle_footprint,
+         name="daily_candle_footprint"),
     path("api/charts/<path:symbol>/footprint/", views.footprint_api, name="footprint_api"),
     path("broker-zone/", views.broker_zone, name="broker_zone"),
     path("events/", views.events, name="events"),

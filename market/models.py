@@ -32,6 +32,12 @@ class DailyPrice(models.Model):
     low = models.DecimalField(max_digits=12, decimal_places=2)
     close = models.DecimalField(max_digits=12, decimal_places=2)
     volume = models.BigIntegerField(default=0)
+    # Exchange % change vs ADJUSTED previous close. On a bonus/right
+    # ex-date this differs from the raw close-to-close change, which
+    # is how adjusted prices are detected exactly (see adjusted.py).
+    per_change = models.DecimalField(
+        max_digits=8, decimal_places=2, null=True, blank=True
+    )
     turnover = models.DecimalField(
         max_digits=18, decimal_places=2, null=True, blank=True
     )

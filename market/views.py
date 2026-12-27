@@ -9,6 +9,7 @@ from django.db.models import Count, Max, OuterRef, Subquery
 from django.http import Http404, JsonResponse
 from django.shortcuts import get_object_or_404, redirect, render
 
+from .adjusted import adjusted_candles
 from .ai_decision import decide
 from .broker import (
     load_broker_analysis,
@@ -165,10 +166,17 @@ def candles_api(request, symbol):
             "low": float(price.low),
             "close": float(price.close),
             "volume": price.volume,
+            "per_change": (float(price.per_change)
+                           if price.per_change is not None else None),
         }
         for price in prices
     ]
 
+    adjusted = request.GET.get("adjusted", "1") != "0"
+    events = []
+    if adjusted:
+        daily_candles, events = adjusted_candles(
+            daily_candles, symbol=company.symbol)
     all_candles = resample_candles(daily_candles, timeframe)
 
     for candle in all_candles:
@@ -178,6 +186,10 @@ def candles_api(request, symbol):
         return JsonResponse({
             "symbol": company.symbol, "name": company.name,
             "timeframe": timeframe, "candles": all_candles[-limit:],
+            "adjusted": adjusted,
+            "adjustments": [
+                {"date": e["date"], "gap_pct": e["gap_pct"]}
+                for e in events],
         })
 
     closes = [candle["close"] for candle in all_candles]
@@ -867,12 +879,19 @@ def chart_detail(request, symbol):
     prices = list(company.prices.order_by("-date")[:500])[::-1]
     candles = [
         {"date": p.date, "open": float(p.open), "high": float(p.high),
-         "low": float(p.low), "close": float(p.close), "volume": p.volume}
+         "low": float(p.low), "close": float(p.close), "volume": p.volume,
+         "per_change": (float(p.per_change)
+                        if p.per_change is not None else None)}
         for p in prices
     ]
+    candles, adjustments = adjusted_candles(
+        candles, symbol=company.symbol)
     supports, resistances = support_resistance(candles)
+    candle_count = company.prices.count()
     context = {
         "company": company,
+        "candle_count": candle_count,
+        "short_history": candle_count < 30,
         "latest": prices[-1] if prices else None,
         "supports": supports,
         "resistances": resistances,
@@ -883,6 +902,7 @@ def chart_detail(request, symbol):
             + [{"price": z["price"], "kind": "resistance"} for z in resistances]
         ),
         "footprint": floorsheet_footprint(company),
+        "adjustments": adjustments,
     }
     return render(request, "market/chart_detail.html", context)
 
@@ -918,3 +938,34 @@ def footprint_api(request, symbol):
                  "message": "No price history available yet."})
         day = latest.date
     return JsonResponse(footprint_for_date(company, day))
+
+
+def daily_candle_footprint(request):
+    """Daily Candle Footprint: footprint decision table for latest day."""
+    from .footprint_daily import DISCLAIMER, get_snapshot
+
+    # Precomputed snapshot: page load reads one stored row, never
+    # scans contract history. Refreshed by daily_update/backfill.
+    snapshot = get_snapshot()
+    day = snapshot["day"]
+    rows = snapshot["rows"]
+    days_available = snapshot["days_available"]
+    window = snapshot["window"]
+    query = request.GET.get("q", "").strip().upper()
+    decision = request.GET.get("decision", "").strip()
+    if query:
+        rows = [r for r in rows
+                if query in r["symbol"] or query in r["name"].upper()]
+    if decision:
+        rows = [r for r in rows if r["decision"] == decision]
+    counts = {}
+    for row in rows:
+        counts[row["decision"]] = counts.get(row["decision"], 0) + 1
+    return render(request, "market/daily_candle_footprint.html", {
+        "day": day, "rows": rows[:200], "total_rows": len(rows),
+        "days_available": days_available, "window": window,
+        "query": query, "decision": decision, "counts": counts,
+        "accuracy": snapshot["accuracy"], "disclaimer": DISCLAIMER,
+        "decisions": ["Strong Buy Setup", "Buy Setup", "Watch",
+                      "Avoid", "Strong Avoid"],
+    })

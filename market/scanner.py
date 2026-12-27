@@ -2,6 +2,7 @@ import re
 from collections import defaultdict
 from datetime import timedelta
 
+from .adjusted import adjusted_candles
 from .broker import load_broker_analysis
 from .indicators import ema, higher_timeframe_trends, rsi, supertrend
 from .ipo import analyse_ipo
@@ -45,7 +46,7 @@ def load_candles_by_company(limit_per_company=500):
         .order_by("company_id", "date")
         .values(
             "company_id", "date", "open", "high", "low",
-            "close", "volume", "turnover",
+            "close", "volume", "turnover", "per_change",
         )
     )
 
@@ -59,11 +60,18 @@ def load_candles_by_company(limit_per_company=500):
                 "close": float(row["close"]),
                 "volume": row["volume"],
                 "turnover": float(row["turnover"] or 0),
+                "per_change": (float(row["per_change"])
+                               if row["per_change"] is not None
+                               else None),
             }
         )
 
+    # Adjusted prices so bonus/right gaps do not create fake
+    # SuperTrend flips, sleeping labels or backtest returns.
     return {
-        companies[company_id]: candles[-limit_per_company:]
+        companies[company_id]: adjusted_candles(
+            candles, symbol=companies[company_id].symbol
+        )[0][-limit_per_company:]
         for company_id, candles in grouped.items()
     }
 

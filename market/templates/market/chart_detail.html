@@ -6,15 +6,19 @@
 {% block content %}
 <h1>{{ company.symbol }} <span style="color:#94a3b8;font-size:16px">{{ company.name }}</span></h1>
 {% if latest %}<p>Last close <strong>Rs. {{ latest.close }}</strong> on {{ latest.date }} &middot; Volume {{ latest.volume }}</p>{% endif %}
+{% if short_history %}<p style="color:#f59e0b">Only {{ candle_count }} candle{{ candle_count|pluralize }} stored for this stock — history is short (new listing or history not imported yet), so support/resistance and signals are limited. Import history to fill older candles.</p>{% endif %}
 
 <div style="display:flex;gap:8px;margin:12px 0">
   <button class="tf-btn" data-tf="daily">Daily</button>
   <button class="tf-btn" data-tf="weekly">Weekly</button>
   <button class="tf-btn" data-tf="monthly">Monthly</button>
+  <button class="adj-btn" data-adj="1">Adjusted</button>
+  <button class="adj-btn" data-adj="0">Raw</button>
+  <button id="fullscreen-btn" style="margin-left:auto">Full Screen</button>
 </div>
 <p id="chart-status">Loading chart...</p>
-<div style="position:relative">
-<div id="chart" style="height:520px"></div>
+<div id="chart-wrap" style="position:relative;background:#0b1220;overflow:visible;padding-bottom:36px;margin-bottom:12px;box-sizing:border-box">
+<div id="chart" style="height:580px;overflow:visible"></div>
 <div id="footprint-panel" style="position:absolute;top:8px;right:76px;width:300px;max-width:calc(100% - 92px);max-height:364px;overflow:hidden;background:rgba(15,23,42,.95);border:1px solid #334155;border-radius:8px;padding:8px;z-index:5;font-size:12px;contain:layout paint">
   <div style="display:flex;justify-content:space-between;align-items:center">
     <strong id="fp-title">Order Flow</strong>
@@ -26,6 +30,7 @@
   <div id="fp-body" style="color:#94a3b8;margin-top:6px;overflow-y:auto;max-height:322px">Click a candle to see its footprint.</div>
 </div>
 </div>
+{% if adjustments %}<p style="color:#f59e0b;font-size:13px">Bonus/right adjustment detected on {% for a in adjustments %}{{ a.date }} ({{ a.gap_pct }}%){% if not forloop.last %}, {% endif %}{% endfor %} — older candles are scaled so there is no fake fall. Footprint prices are the actual traded prices of that day.</p>{% endif %}
 <p style="color:#94a3b8;font-size:13px">Click any candle: its order-flow footprint (selling vs buying quantity at each price) opens at the top right.</p>
 <p style="color:#94a3b8;font-size:13px">Green line = support zone, red line = resistance zone.
 Arrows mark recent big candles with strong volume; B/S labels show estimated buyer/seller pressure.</p>
@@ -69,34 +74,80 @@ const zones = {{ zones_json|safe }};
 const bigMarkers = {{ markers_json|safe }};
 const el = document.getElementById("chart");
 const statusEl = document.getElementById("chart-status");
+const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun",
+                "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+function toDateParts(time) {
+  // Candles API sends time as a "YYYY-MM-DD" string. Also handle
+  // BusinessDay {year, month, day} and UTCTimestamp seconds.
+  // Returns null for anything unparseable so labels never show NaN.
+  let parts = null;
+  if (typeof time === "string") {
+    const m = time.match(/^(\d{4})-(\d{2})-(\d{2})/);
+    if (m) parts = { year: +m[1], month: +m[2], day: +m[3] };
+  } else if (time && typeof time === "object") {
+    parts = { year: +time.year, month: +time.month, day: +time.day };
+  } else if (typeof time === "number" && isFinite(time)) {
+    const d = new Date(time * 1000);
+    parts = { year: d.getUTCFullYear(), month: d.getUTCMonth() + 1, day: d.getUTCDate() };
+  }
+  if (!parts || !isFinite(parts.year) || parts.month < 1 || parts.month > 12 ||
+      parts.day < 1 || parts.day > 31) return null;
+  return parts;
+}
+// Bottom axis: always show day + month, e.g. "23 Dec".
+function tickMarkFormatter(time, tickMarkType) {
+  const p = toDateParts(time);
+  if (!p) return "";
+  if (tickMarkType === 0) return String(p.year);            // year tick
+  if (tickMarkType === 1) return MONTHS[p.month - 1] + " " + p.year;  // month tick
+  return p.day + " " + MONTHS[p.month - 1];                 // day tick
+}
+// Crosshair date label: full date, e.g. "23 Dec 2026".
+function crosshairDateFormatter(time) {
+  const p = toDateParts(time);
+  if (!p) return "";
+  return p.day + " " + MONTHS[p.month - 1] + " " + p.year;
+}
 const chart = LightweightCharts.createChart(el, {
-  width: el.clientWidth, height: 520,
-  layout: { background: { color: "#0b1220" }, textColor: "#cbd5e1" },
+  // autoSize: canvas always exactly matches the container, so the
+  // bottom date axis can never be drawn half outside the canvas.
+  autoSize: true,
+  layout: { background: { color: "#0b1220" }, textColor: "#e2e8f0", fontSize: 12 },
   grid: { vertLines: { color: "#1e293b" }, horzLines: { color: "#1e293b" } },
+  localization: { dateFormat: "dd MMM yyyy", timeFormatter: crosshairDateFormatter },
   // Normal crosshair: magnet mode snaps the cursor to candle prices
   // and feels sticky/laggy while moving across candles.
   crosshair: { mode: LightweightCharts.CrosshairMode.Normal },
   handleScroll: { mouseWheel: true, pressedMouseMove: true, horzTouchDrag: true, vertTouchDrag: false },
   handleScale: { mouseWheel: true, pinch: true, axisPressedMouseMove: true },
   kineticScroll: { touch: true, mouse: false },
-  timeScale: { rightOffset: 5, barSpacing: 8, minBarSpacing: 2 },
+  timeScale: {
+    rightOffset: 8, barSpacing: 9, minBarSpacing: 3,
+    timeVisible: false, secondsVisible: false,
+    borderColor: "#334155",
+    tickMarkFormatter: tickMarkFormatter,
+    // Reserve a tall time-axis row so date labels fit fully inside
+    // the canvas instead of being cut in half at the bottom edge.
+    minimumHeight: 44,
+  },
 });
 const candleSeries = chart.addCandlestickSeries({
   upColor: "#22c55e", downColor: "#ef4444",
   wickUpColor: "#22c55e", wickDownColor: "#ef4444", borderVisible: false,
 });
 const volumeSeries = chart.addHistogramSeries({ priceFormat: { type: "volume" }, priceScaleId: "" });
-chart.priceScale("").applyOptions({ scaleMargins: { top: 0.82, bottom: 0 } });
+chart.priceScale("").applyOptions({ scaleMargins: { top: 0.80, bottom: 0.02 } });
 zones.forEach(z => candleSeries.createPriceLine({
   price: z.price, lineWidth: 2, lineStyle: LightweightCharts.LineStyle.Solid,
   color: z.kind === "support" ? "#22c55e" : "#ef4444",
   axisLabelVisible: true,
   title: z.kind === "support" ? "Support" : "Resistance",
 }));
-async function loadChart(timeframe) {
+let currentTf = "daily"; let adjustedMode = "1";
+async function loadChart(timeframe) { currentTf = timeframe;
   statusEl.textContent = "Loading chart...";
   const limits = { daily: 500, weekly: 300, monthly: 200 };
-  const res = await fetch(`/api/candles/${symbol}/?timeframe=${timeframe}&limit=${limits[timeframe]}&light=1`);
+  const res = await fetch(`/api/candles/${symbol}/?timeframe=${timeframe}&limit=${limits[timeframe]}&light=1&adjusted=${adjustedMode}`);
   const data = await res.json();
   const candles = data.candles || data;
   candleSeries.setData(candles.map(c => ({ time: c.time, open: c.open, high: c.high, low: c.low, close: c.close })));
@@ -124,14 +175,39 @@ async function loadChart(timeframe) {
 }
 document.querySelectorAll(".tf-btn").forEach(btn =>
   btn.addEventListener("click", () => loadChart(btn.dataset.tf)));
+document.querySelectorAll(".adj-btn").forEach(btn =>
+  btn.addEventListener("click", () => {
+    adjustedMode = btn.dataset.adj;
+    loadChart(currentTf);
+  }));
 let resizeQueued = false;
-window.addEventListener("resize", () => {
+function resizeChart() {
   if (resizeQueued) return;
   resizeQueued = true;
   requestAnimationFrame(() => {
     resizeQueued = false;
-    chart.applyOptions({ width: el.clientWidth });
+    const fs = document.fullscreenElement;
+    // autoSize follows the container; only the container height is
+    // set here. Fullscreen leaves room under the chart so the date
+    // axis is never clipped at the screen edge.
+    el.style.height = (fs ? window.innerHeight - 64 : 580) + "px";
   });
+}
+window.addEventListener("resize", resizeChart);
+// Full Screen button: fullscreen the chart wrapper (footprint panel
+// stays inside), chart resizes on enter and back on exit.
+const chartWrap = document.getElementById("chart-wrap");
+const fsBtn = document.getElementById("fullscreen-btn");
+fsBtn.addEventListener("click", () => {
+  if (document.fullscreenElement) {
+    document.exitFullscreen();
+  } else if (chartWrap.requestFullscreen) {
+    chartWrap.requestFullscreen();
+  }
+});
+document.addEventListener("fullscreenchange", () => {
+  fsBtn.textContent = document.fullscreenElement ? "Exit Full Screen" : "Full Screen";
+  resizeChart();
 });
 loadChart("daily");
 

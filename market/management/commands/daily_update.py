@@ -14,10 +14,15 @@ from .import_floorsheet import CommandResult
 
 STEPS = [
     ("update_daily", "Updating daily prices"),
-    ("import_floorsheet", "Importing broker floorsheet"),
+    # save_contracts: contract rows power the order-flow footprint;
+    # without them only broker summaries are stored and past-day
+    # footprint stays empty.
+    ("import_floorsheet", "Importing broker floorsheet + contracts",
+     {"save_contracts": True}),
     ("update_predictions", "Updating old predictions"),
     ("save_predictions", "Saving today's Top 3 predictions"),
     ("precompute_phase1", "Precomputing Phase 1 screeners (fast pages)"),
+    ("precompute_footprint", "Precomputing Daily Footprint (fast page)"),
 ]
 
 
@@ -38,10 +43,12 @@ class Command(BaseCommand):
         failures = []
         warnings = []
 
-        for index, (command, label) in enumerate(STEPS, start=1):
+        for index, step in enumerate(STEPS, start=1):
+            command, label = step[0], step[1]
+            kwargs = step[2] if len(step) > 2 else {}
             print(f"\n{index}. {label}...")
             try:
-                result = call_command(command)
+                result = call_command(command, **kwargs)
             except Exception as exc:  # one step must not kill the rest
                 failures.append((command, exc))
                 print(
@@ -64,6 +71,19 @@ class Command(BaseCommand):
                     + f". Re-run `python manage.py {command}` later to "
                     "complete it; re-running is safe."
                 )
+
+        # Rolling delete: keep only the last 60 days of contract rows
+        # so footprint storage never grows without bound. Broker
+        # summaries and candles are never deleted.
+        try:
+            from .backfill_footprint import prune_old_contracts
+            deleted, cutoff = prune_old_contracts(keep_days=60)
+            if cutoff is not None:
+                print(f"\nContract rolling delete: removed {deleted:,} "
+                      f"rows older than {cutoff} (keeping last 60 days).")
+        except Exception as exc:
+            warnings.append("prune_old_contracts")
+            print(f"WARNING: contract rolling delete failed: {exc}")
 
         summary = {"failures": [c for c, _ in failures], "partial": warnings}
         if failures or warnings:
