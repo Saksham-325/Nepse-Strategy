@@ -32,11 +32,13 @@ class HomeMarketOverviewTests(TestCase):
                     turnover=Decimal(str(close * volume))))
             DailyPrice.objects.bulk_create(rows)
 
-    def test_homepage_scanner_ai_are_cards_not_top_buttons(self):
+    def test_homepage_scanner_ai_section_removed(self):
         response = self.client.get(reverse("dashboard"))
-        self.assertContains(response, "Scanner &amp; AI Signals")
-        self.assertContains(response, "🔎 Scanner")
-        self.assertContains(response, "🤖 AI Signals")
+        self.assertNotContains(response, "Scanner &amp; AI Signals")
+        self.assertNotContains(response, "🔎 Scanner")
+        self.assertNotContains(response, "🤖 AI Signals")
+        self.assertNotContains(response, "Open Scanner")
+        self.assertNotContains(response, "Open AI Signals")
         self.assertNotContains(response, "Every card below is clickable")
         self.assertContains(
             response,

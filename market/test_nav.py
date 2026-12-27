@@ -10,8 +10,10 @@ class NavTests(TestCase):
         for label in ['Scanner','Charts','Daily Footprint','Broker Zone','IPO Strategy','Breakout','AI Signals','Portfolio WACC']:
             self.assertNotIn(label,main)
         menu=h.split('class="nav-menu"')[1].split('</nav>')[0]
-        for label in ['Scanner','Charts','Daily Footprint','Broker Zone','Fake-Flow','IPO Strategy','Breakout','Future Boom','AI Signals','Predictions','Case Studies','Portfolio WACC']:
+        for label in ['Charts','Daily Footprint','Broker Zone','Fake-Flow','IPO Strategy','Breakout','Future Boom','Predictions','Case Studies','Portfolio WACC']:
             self.assertIn(label,menu)
+        for label in ['Scanner','AI Signals']:
+            self.assertNotIn(label,menu)
         self.assertIn('id="navToggle"',h); self.assertIn('aria-controls="navMenu"',h)
         self.assertIn('class="active"',main)  # dashboard active in visible bar
         for css in ['.nav-toggle{display:inline-flex','@media(max-width:900px)','@media(max-width:700px)','@media(max-width:480px)','.nav-menu.open{display:flex}','position:sticky']:

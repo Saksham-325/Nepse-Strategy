@@ -57,7 +57,6 @@ table{width:100%;border-collapse:collapse;background:var(--panel2);border-radius
 <a href="{% url 'events' %}" class="{% if request.resolver_match.url_name == 'events' %}active{% endif %}">News &amp; Events</a>
 </div>
 <span class="nav-group-label">Tools</span>
-<a href="{% url 'scanner' %}" class="{% if request.resolver_match.url_name == 'scanner' %}active{% endif %}">Scanner</a>
 <a href="{% url 'charts_home' %}" class="{% if request.resolver_match.url_name == 'charts_home' %}active{% endif %}">Charts</a>
 <a href="{% url 'daily_candle_footprint' %}" class="{% if request.resolver_match.url_name == 'daily_candle_footprint' %}active{% endif %}">Daily Footprint</a>
 <a href="{% url 'broker_zone' %}" class="{% if request.resolver_match.url_name == 'broker_zone' %}active{% endif %}">Broker Zone</a>
@@ -66,7 +65,6 @@ table{width:100%;border-collapse:collapse;background:var(--panel2);border-radius
 <a href="{% url 'ipo_strategy' %}" class="{% if request.resolver_match.url_name == 'ipo_strategy' %}active{% endif %}">IPO Strategy</a>
 <a href="{% url 'breakout_scanner' %}" class="{% if request.resolver_match.url_name == 'breakout_scanner' %}active{% endif %}">Breakout</a>
 <a href="{% url 'future_boom' %}" class="{% if request.resolver_match.url_name == 'future_boom' %}active{% endif %}">Future Boom</a>
-<a href="{% url 'ai_signals' %}" class="{% if request.resolver_match.url_name == 'ai_signals' %}active{% endif %}">AI Signals</a>
 <a href="{% url 'predictions' %}" class="{% if request.resolver_match.url_name == 'predictions' %}active{% endif %}">Predictions</a>
 <span class="nav-group-label">More</span>
 <a href="{% url 'case_studies' %}" class="{% if request.resolver_match.url_name == 'case_studies' %}active{% endif %}">Case Studies</a>

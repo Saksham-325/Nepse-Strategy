@@ -3,11 +3,6 @@
 <p class="muted">Latest candle date: {{ latest_date|default:"No data yet" }} · Active companies: {{ total_companies }}</p>
 </section>
 
-<h2>Scanner &amp; AI Signals</h2><div class="grid">
-<a class="card card-link" href="{% url 'scanner' %}"><h3>🔎 Scanner</h3><p class="muted">Top setups with entry, stop-loss and target plans.</p><span class="badge">Working</span><p class="open">Open Scanner →</p></a>
-<a class="card card-link" href="{% url 'ai_signals' %}"><h3>🤖 AI Signals</h3><p class="muted">Buy Watch, Wait or Avoid with clear reasons.</p><span class="badge">Working</span><p class="open">Open AI Signals →</p></a>
-</div>
-
 <h2>Market Information</h2><div class="grid">
 <a class="card card-link" href="{% url 'phase1_page' 'market' %}"><h3>📺 Market Overview</h3><p class="muted">Advances, declines, turnover and volume with a clear market decision.</p><span class="badge">Working</span><p class="open">Open Market →</p></a>
 <a class="card card-link" href="{% url 'phase1_page' 'market-toppers' %}"><h3>🏅 Market Toppers</h3><p class="muted">Top gainers, losers, turnover, volume.</p><span class="badge">Working</span><p class="open">Open Toppers →</p></a>
