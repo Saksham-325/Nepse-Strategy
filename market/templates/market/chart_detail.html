@@ -124,11 +124,31 @@ const candleSeries = chart.addCandlestickSeries({
 });
 const volumeSeries = chart.addHistogramSeries({ priceFormat: { type: "volume" }, priceScaleId: "" });
 chart.priceScale("").applyOptions({ scaleMargins: { top: 0.80, bottom: 0.02 } });
+// Nearest support/resistance must always be inside the visible price
+// range: price lines alone do not expand the autoscale, so a support
+// below the visible candles showed only its axis label, no line.
+const nearestZones = [];
+["support", "resistance"].forEach(kind => {
+  const z = zones.find(z => z.kind === kind);
+  if (z) nearestZones.push(z.price);
+});
+if (nearestZones.length) {
+  candleSeries.applyOptions({
+    autoscaleInfoProvider: (original) => {
+      const res = original();
+      if (res && res.priceRange) {
+        res.priceRange.minValue = Math.min(res.priceRange.minValue, ...nearestZones);
+        res.priceRange.maxValue = Math.max(res.priceRange.maxValue, ...nearestZones);
+      }
+      return res;
+    },
+  });
+}
 zones.forEach(z => candleSeries.createPriceLine({
-  price: z.price, lineWidth: 2, lineStyle: LightweightCharts.LineStyle.Solid,
-  color: z.kind === "support" ? "#22c55e" : "#ef4444",
+  price: z.price, lineWidth: 3, lineStyle: LightweightCharts.LineStyle.Solid,
+  color: z.kind === "support" ? "#00e676" : "#ef4444",
   axisLabelVisible: true,
-  title: z.kind === "support" ? "Support" : "Resistance",
+  title: (z.kind === "support" ? "Support " : "Resistance ") + z.price,
 }));
 let currentTf = "daily"; let adjustedMode = "1";
 async function loadChart(timeframe) { currentTf = timeframe;

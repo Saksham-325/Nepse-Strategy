@@ -65,6 +65,26 @@ class ChartAnalysisUnitTests(TestCase):
     def test_support_resistance_short_history(self):
         self.assertEqual(support_resistance([]), ([], []))
 
+    def test_downtrend_still_has_support(self):
+        # KHPL-like: steady fall, recent lows are not confirmed pivots.
+        candles = []
+        price = 1000.0
+        for i in range(80):
+            price -= 5
+            candles.append({"open": price + 4, "high": price + 6,
+                            "low": price - 2, "close": price, "volume": 100})
+        supports, resistances = support_resistance(candles)
+        self.assertTrue(supports)
+        self.assertLess(supports[0]["price"], candles[-1]["close"])
+        self.assertTrue(resistances)
+
+    def test_chart_template_draws_support_line_in_range(self):
+        from django.template.loader import get_template
+        src = get_template("market/chart_detail.html").template.source
+        self.assertIn("autoscaleInfoProvider", src)
+        self.assertIn("lineWidth: 3", src)
+        self.assertIn('"Support "', src)
+
 
 class BigCandleMarkerTests(TestCase):
     def test_markers_only_recent_and_capped(self):

@@ -53,6 +53,20 @@ def support_resistance(candles):
     resistances = [z for z in _cluster(highs) if z["price"] > last_close]
     supports.sort(key=lambda z: -z["price"])
     resistances.sort(key=lambda z: z["price"])
+    # Downtrend/uptrend: the most recent swing is not a confirmed pivot
+    # yet (needs PIVOT_WINDOW candles after it), so a stock making new
+    # lows can show resistance but no support. Fall back to the recent
+    # range low/high so the nearest level always exists and is drawn.
+    if not supports:
+        recent_low = min(c["low"] for c in candles[-120:])
+        if recent_low < last_close:
+            supports = [{"price": round(float(recent_low), 2),
+                         "touches": 1, "strength": "Weak"}]
+    if not resistances:
+        recent_high = max(c["high"] for c in candles[-120:])
+        if recent_high > last_close:
+            resistances = [{"price": round(float(recent_high), 2),
+                            "touches": 1, "strength": "Weak"}]
     return supports[:2], resistances[:2]
 
 
