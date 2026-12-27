@@ -735,6 +735,19 @@ def _near_high_low_page(dist_key, low_key, high_key, limit_pct,
     return builder
 
 
+def _below_180_page(snap, broker):
+    """Informational page (Alex 2026-12-27): clean professional table
+    like Near 1Y/All-Time pages — no AI Decision box, no RSI/Verdict/
+    Why-Risk columns, one concise risk line."""
+    rows = [dict(s) for s in snap["stocks"]
+            if s.get("ma180_dist_pct") is not None
+            and s["ma180_dist_pct"] < 0]
+    rows.sort(key=lambda s: s["ma180_dist_pct"])
+    return [{"title": "Stocks", "kind": "below_180", "rows": rows,
+             "risk_line": "Below long-term average — downtrend risk "
+                          "until a base and reversal confirmation form."}]
+
+
 def _generic_stock_page(predicate, sort_key, reverse, decision_fn):
     def builder(snap, broker):
         rows = _stock_rows(snap["stocks"], predicate, sort_key, reverse)
@@ -787,17 +800,8 @@ _page("near-alltime-high", "Near All-Time High", "Premium Services",
           "Above 1 Year Low", False,
           display_low_key="year_low", display_high_key="year_high"))
 _page("below-180d-average", "Below 180-Day Average", "Premium Services",
-      "Close below 180-day average: long-term trend weak or value zone — structure decides.",
-      _generic_stock_page(
-          lambda s: s["ma180_dist_pct"] is not None and s["ma180_dist_pct"] < 0,
-          lambda s: s["ma180_dist_pct"], False,
-          lambda s: _decision(
-              "Below Long-Term Average",
-              "Buy Watch only at support + reversal" if s["ma180_dist_pct"] > -15
-              else "Avoid / Wait — deep downtrend",
-              f"Trading {abs(s['ma180_dist_pct']):.1f}% below 180D average "
-              f"Rs.{s['ma180']:.0f}.",
-              "Below-average stocks can stay weak for months; need base + trigger.")))
+      "Stocks trading below their 180-day average price.",
+      _below_180_page)
 _page("unusual-volume", "Unusual Volume", "Premium Services",
       "Volume at least 2x the 20-day average. Direction of close matters.",
       _generic_stock_page(
@@ -995,7 +999,7 @@ def phase1_page(slug, window=1):
     page_decision = (None if slug in ("market", "market-toppers",
                                        "top-gainers-losers", "near-1y-low",
                                        "near-1y-high", "near-alltime-low",
-                                       "near-alltime-high")
+                                       "near-alltime-high", "below-180d-average")
                      else snap["market"].get("decision"))
     if slug == "broker-top-buy-sell" and broker.get("top", {}).get("decision"):
         page_decision = broker["top"]["decision"]

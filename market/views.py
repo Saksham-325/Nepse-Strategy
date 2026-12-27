@@ -780,8 +780,10 @@ def phase1_page(request, slug):
                 if slug in ("market-toppers", "top-gainers-losers")
                 else "market/near_high_low.html"
                 if slug in NEAR_HIGH_LOW_SLUGS
+                else "market/below_180.html"
+                if slug == "below-180d-average"
                 else "market/phase1_page.html")
-    if slug in NEAR_HIGH_LOW_SLUGS:
+    if slug in NEAR_HIGH_LOW_SLUGS or slug == "below-180d-average":
         section = context["sections"][0]
         query = (request.GET.get("q") or "").strip().upper()
         rows = section["rows"]
@@ -790,7 +792,7 @@ def phase1_page(request, slug):
                     or query in (r.get("name") or "").upper()]
         sort = request.GET.get("sort") or "distance"
         sort_keys = {
-            "distance": lambda r: r["dist_pct"],
+            "distance": lambda r: r.get("dist_pct", r.get("ma180_dist_pct") or 0),
             "opposite": lambda r: r.get("opp_dist_pct") or 0,
             "change": lambda r: r["change_pct"],
             "volume": lambda r: r["volume"],

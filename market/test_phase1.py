@@ -85,7 +85,8 @@ class Phase1Tests(TestCase):
             self.assertEqual(response.status_code, 200, slug)
             if slug in ("market", "market-toppers", "top-gainers-losers",
                         "near-1y-low", "near-1y-high",
-                        "near-alltime-low", "near-alltime-high"):
+                        "near-alltime-low", "near-alltime-high",
+                        "below-180d-average"):
                 # These pages have no AI Decision box by design.
                 self.assertNotContains(response, "AI Decision")
             else:
