@@ -872,6 +872,7 @@ def chart_detail(request, symbol):
         big_candle_markers,
         chart_signal,
         floorsheet_footprint,
+        footprint_overview,
         support_resistance,
     )
 
@@ -902,6 +903,7 @@ def chart_detail(request, symbol):
             + [{"price": z["price"], "kind": "resistance"} for z in resistances]
         ),
         "footprint": floorsheet_footprint(company),
+        "overview": footprint_overview(company, days=10),
         "adjustments": adjustments,
     }
     return render(request, "market/chart_detail.html", context)

@@ -229,3 +229,55 @@ def footprint_for_date(company, day):
         "trades": sum(level["trades"] for level in levels),
         "message": "",
     }
+
+
+def footprint_overview(company, days=10):
+    """Last N candle footprint overview for the chart page.
+
+    One batched contract query for the symbol's latest `days` stored
+    contract dates, tick-rule aggregated per day. Returns rows newest
+    first: date, buy/sell qty + %, delta, POC (price with most
+    quantity), close. Empty list when no contract data stored.
+    """
+    dates = list(
+        company.floorsheet_contracts.order_by("-date")
+        .values_list("date", flat=True).distinct()[:days]
+    )
+    if not dates:
+        return []
+    trades_by_date = {day: [] for day in dates}
+    rows = (
+        company.floorsheet_contracts.filter(date__in=dates, rate__isnull=False)
+        .order_by("date", "id")
+        .values_list("date", "rate", "quantity")
+    )
+    for day, rate, quantity in rows:
+        trades_by_date[day].append((rate, quantity))
+    prices = {
+        p.date: p
+        for p in company.prices.filter(date__in=dates)
+    }
+    overview = []
+    for day in dates:  # newest first
+        trades = trades_by_date.get(day) or []
+        if not trades:
+            continue
+        price = prices.get(day)
+        levels = aggregate_footprint(
+            trades, day_open=price.open if price else None)
+        total_buying = sum(level["buying_qty"] for level in levels)
+        total_selling = sum(level["selling_qty"] for level in levels)
+        total = total_buying + total_selling
+        poc_level = max(levels, key=lambda level: level["total_qty"])
+        overview.append({
+            "date": day,
+            "buy_qty": total_buying,
+            "sell_qty": total_selling,
+            "buy_pct": round(total_buying / total * 100, 1) if total else 0,
+            "sell_pct": round(total_selling / total * 100, 1) if total else 0,
+            "delta": total_buying - total_selling,
+            "poc": poc_level["rate"],
+            "close": float(price.close) if price else None,
+            "trades": sum(level["trades"] for level in levels),
+        })
+    return overview

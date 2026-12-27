@@ -208,3 +208,55 @@ class CandlesApiLightTests(TestCase):
         self.assertContains(response, "window.innerHeight - 64")
         self.assertContains(response, "autoSize: true")
         self.assertContains(response, "minimumHeight: 44")
+
+
+class FootprintOverviewPanelTests(TestCase):
+    def setUp(self):
+        from .models import Broker, FloorsheetContract
+        self.company = Company.objects.create(
+            symbol="HDL", name="Himalayan Distillery Limited",
+            sector="Manufacturing And Processing")
+        buyer = Broker.objects.create(code="1", name="Buyer Broker")
+        seller = Broker.objects.create(code="2", name="Seller Broker")
+        # 12 contract days; overview must show only the latest 10.
+        for offset in range(12):
+            day = date(2026, 12, 1) + timedelta(days=offset)
+            DailyPrice.objects.create(
+                company=self.company, date=day, open=Decimal("100"),
+                high=Decimal("110"), low=Decimal("95"),
+                close=Decimal("105"), volume=1000)
+            for rate, qty in [(98, 100), (105, 300), (102, 50)]:
+                FloorsheetContract.objects.create(
+                    company=self.company, date=day, buyer_broker=buyer,
+                    seller_broker=seller, quantity=qty, rate=Decimal(rate))
+
+    def test_overview_last_10_candles_newest_first(self):
+        from .charts import footprint_overview
+        rows = footprint_overview(self.company, days=10)
+        self.assertEqual(len(rows), 10)
+        self.assertEqual(rows[0]["date"], date(2026, 12, 12))
+        self.assertEqual(rows[-1]["date"], date(2026, 12, 3))
+        # Tick rule vs open 100: 98 selling 100, 105 buying 300,
+        # 102 selling 50.
+        self.assertEqual(rows[0]["buy_qty"], 300)
+        self.assertEqual(rows[0]["sell_qty"], 150)
+        self.assertEqual(rows[0]["delta"], 150)
+        self.assertEqual(rows[0]["poc"], 105.0)
+        self.assertEqual(rows[0]["close"], 105.0)
+
+    def test_chart_page_shows_overview_panel_visible(self):
+        response = self.client.get(reverse("chart_detail", args=["HDL"]))
+        self.assertContains(
+            response, "Market Overview &mdash; Last 10 Candles Footprint")
+        self.assertContains(response, "overview-row")
+        self.assertContains(response, 'data-date="2026-12-12"')
+        self.assertContains(response, "Buying Qty")
+        self.assertContains(response, "Selling Qty")
+        self.assertContains(response, "POC (Rs.)")
+
+    def test_overview_empty_without_contracts(self):
+        from .charts import footprint_overview
+        other = Company.objects.create(symbol="NABIL", name="Nabil Bank")
+        self.assertEqual(footprint_overview(other), [])
+        response = self.client.get(reverse("chart_detail", args=["NABIL"]))
+        self.assertContains(response, "No floorsheet contract data stored")
