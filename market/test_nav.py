@@ -18,3 +18,11 @@ class NavTests(TestCase):
         self.assertIn('class="active"',main)  # dashboard active in visible bar
         for css in ['.nav-toggle{display:inline-flex','@media(max-width:900px)','@media(max-width:700px)','@media(max-width:480px)','.nav-menu.open{display:flex}','position:sticky']:
             self.assertIn(css,h)
+    def test_premium_services_nav_goes_to_cards_not_near_low(self):
+        r=self.client.get(reverse('dashboard')); h=r.content.decode()
+        self.assertIn('href="/#premium-services"',h)
+        self.assertIn('id="premium-services"',h)
+        # premium nav links must not point at near-1y-low page
+        import re
+        for m in re.finditer(r'href="([^"]+)"[^>]*>Premium Services</a>',h):
+            self.assertEqual(m.group(1),'/#premium-services')

@@ -43,7 +43,7 @@ table{width:100%;border-collapse:collapse;background:var(--panel2);border-radius
 <div class="nav-main">
 <a href="{% url 'dashboard' %}" class="{% if request.resolver_match.url_name == 'dashboard' %}active{% endif %}">Dashboard</a>
 <a href="{% url 'phase1_page' 'market' %}" class="{% if request.resolver_match.kwargs.slug == 'market' %}active{% endif %}">Market</a>
-<a href="{% url 'phase1_page' 'near-1y-low' %}" class="hide-700 {% if request.resolver_match.kwargs.slug == 'near-1y-low' %}active{% endif %}">Premium Services</a>
+<a href="{% url 'dashboard' %}#premium-services" class="hide-700 {% if request.resolver_match.kwargs.slug in 'near-1y-low near-1y-high near-alltime-low near-alltime-high below-180d-average unusual-volume stock-volatility circuit-counts rsi-screener support-resistance sideways-detector breakout-breakdown' %}active{% endif %}">Premium Services</a>
 <a href="{% url 'home' %}" class="hide-700 {% if request.resolver_match.url_name == 'home' %}active{% endif %}">All Stocks</a>
 <a href="{% url 'events' %}" class="hide-900 {% if request.resolver_match.url_name == 'events' %}active{% endif %}">News &amp; Events</a>
 </div>
@@ -52,7 +52,7 @@ table{width:100%;border-collapse:collapse;background:var(--panel2);border-radius
 <div class="nav-menu-main"><span class="nav-group-label">Main</span>
 <a href="{% url 'dashboard' %}" class="{% if request.resolver_match.url_name == 'dashboard' %}active{% endif %}">Dashboard</a>
 <a href="{% url 'phase1_page' 'market' %}" class="{% if request.resolver_match.kwargs.slug == 'market' %}active{% endif %}">Market</a>
-<a href="{% url 'phase1_page' 'near-1y-low' %}" class="{% if request.resolver_match.kwargs.slug == 'near-1y-low' %}active{% endif %}">Premium Services</a>
+<a href="{% url 'dashboard' %}#premium-services" class="{% if request.resolver_match.kwargs.slug in 'near-1y-low near-1y-high near-alltime-low near-alltime-high below-180d-average unusual-volume stock-volatility circuit-counts rsi-screener support-resistance sideways-detector breakout-breakdown' %}active{% endif %}">Premium Services</a>
 <a href="{% url 'home' %}" class="{% if request.resolver_match.url_name == 'home' %}active{% endif %}">All Stocks</a>
 <a href="{% url 'events' %}" class="{% if request.resolver_match.url_name == 'events' %}active{% endif %}">News &amp; Events</a>
 </div>
