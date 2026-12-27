@@ -86,7 +86,7 @@ def _decision(verdict, action, why, risk):
 
 def load_snapshot():
     """Per-stock metrics; served from precomputed snapshot when fresh."""
-    return _stored("phase1-snapshot-v4", _price_fingerprint(),
+    return _stored("phase1-snapshot-v5", _price_fingerprint(),
                    _load_snapshot_uncached)
 
 
@@ -128,7 +128,7 @@ def _load_snapshot_uncached():
         )
         .order_by("company_id", "date")
         .values("company_id", "date", "open", "high", "low", "close",
-                "volume", "turnover")
+                "volume", "turnover", "per_change")
     )
     for row in rows:
         grouped[row["company_id"]].append({
@@ -136,6 +136,8 @@ def _load_snapshot_uncached():
             "high": float(row["high"]), "low": float(row["low"]),
             "close": float(row["close"]), "volume": row["volume"] or 0,
             "turnover": float(row["turnover"] or 0),
+            "per_change": (float(row["per_change"])
+                           if row["per_change"] is not None else None),
         })
 
     stocks = []
@@ -146,8 +148,25 @@ def _load_snapshot_uncached():
         closes = [c["close"] for c in candles]
         volumes = [c["volume"] for c in candles]
         close = closes[-1]
-        prev = closes[-2] if len(closes) > 1 else close
-        change_pct = _pct(close - prev, prev)
+        # Official per_change is vs the exchange adjusted previous close,
+        # so it stays correct when an intermediate candle is missing from
+        # stored history or a bonus/right adjustment happened overnight.
+        # Computing from the previous *stored* candle showed multi-day
+        # moves as one-day change (CREST -6.00% instead of -3.27%).
+        official = candles[-1].get("per_change")
+        prev_trading_day = dates[1] if len(dates) > 1 else None
+        if official is not None and official > -100:
+            change_pct = official
+            prev = close / (1 + official / 100)
+        elif (len(candles) > 1 and prev_trading_day is not None
+              and candles[-2]["date"] == prev_trading_day):
+            prev = closes[-2]
+            change_pct = _pct(close - prev, prev)
+        else:
+            # No official % and previous stored candle is not the
+            # immediate prior trading day: unavailable, never guessed.
+            prev = None
+            change_pct = None
         returns = [
             (closes[i] - closes[i - 1]) / closes[i - 1]
             for i in range(1, len(closes)) if closes[i - 1]
@@ -262,15 +281,17 @@ def _load_snapshot_uncached():
             "Low" if a < 2 else "Moderate" if a < 4 else
             "High" if a < 6 else "Very High")
 
-    adv = sum(1 for s in stocks if s["change_pct"] > 0.05)
-    dec = sum(1 for s in stocks if s["change_pct"] < -0.05)
+    adv = sum(1 for s in stocks if (s["change_pct"] or 0) > 0.05)
+    dec = sum(1 for s in stocks if (s["change_pct"] or 0) < -0.05)
     market = {
         "advances": adv, "declines": dec,
         "unchanged": len(stocks) - adv - dec,
         "total_volume": sum(s["volume"] for s in stocks),
         "total_turnover": sum(s["turnover"] for s in stocks),
         "avg_change_pct": statistics.mean(
-            [s["change_pct"] for s in stocks]) if stocks else 0,
+            [s["change_pct"] for s in stocks
+             if s["change_pct"] is not None]) if any(
+            s["change_pct"] is not None for s in stocks) else 0,
         "breadth_ratio": (adv / dec) if dec else float(adv),
         "stocks_traded": len(stocks),
     }
@@ -309,7 +330,7 @@ def broker_features():
 def precompute_phase1():
     """Force-refresh both snapshots (called by daily_update)."""
     cache.clear()
-    snap = _stored("phase1-snapshot-v4", _price_fingerprint(),
+    snap = _stored("phase1-snapshot-v5", _price_fingerprint(),
                    _load_snapshot_uncached, force=True)
     broker = _stored("phase1-broker", _broker_fingerprint(),
                      _broker_features_uncached, force=True)
@@ -646,7 +667,7 @@ def _stock_rows(stocks, predicate, sort_key, reverse=False, limit=40):
 
 
 def _near_low_decision(s, label):
-    if s["change_pct"] > 0 and (s["volume_ratio"] or 0) >= 1.5:
+    if (s["change_pct"] or 0) > 0 and (s["volume_ratio"] or 0) >= 1.5:
         return _decision("Near Low + Reversal Interest", "Buy Watch",
                          f"Only {s[label]:.1f}% above the low with green close "
                          f"and {s['volume_ratio']:.1f}x volume.",
@@ -657,7 +678,7 @@ def _near_low_decision(s, label):
 
 
 def _near_high_decision(s, label):
-    if (s["volume_ratio"] or 0) >= 1.5 and s["change_pct"] > 0:
+    if (s["volume_ratio"] or 0) >= 1.5 and (s["change_pct"] or 0) > 0:
         return _decision("Near High + Momentum", "Buy Watch on breakout/retest",
                          f"Only {s[label]:.1f}% below the high with "
                          f"{s['volume_ratio']:.1f}x volume.",
@@ -671,11 +692,11 @@ def market_breadth(direction):
     """All latest-day stocks in one breadth group, from the snapshot."""
     snap = load_snapshot()
     if direction == "advances":
-        rows = [s for s in snap["stocks"] if s["change_pct"] > 0.05]
+        rows = [s for s in snap["stocks"] if (s["change_pct"] or 0) > 0.05]
     elif direction == "declines":
-        rows = [s for s in snap["stocks"] if s["change_pct"] < -0.05]
+        rows = [s for s in snap["stocks"] if (s["change_pct"] or 0) < -0.05]
     elif direction == "unchanged":
-        rows = [s for s in snap["stocks"] if -0.05 <= s["change_pct"] <= 0.05]
+        rows = [s for s in snap["stocks"] if s["change_pct"] is not None and -0.05 <= s["change_pct"] <= 0.05]
     else:
         return None
     return {"latest_date": snap["latest_date"], "market": snap["market"],
@@ -708,10 +729,10 @@ def _sections_toppers(snap, broker):
     stocks = snap["stocks"]
     return [
         {"title": "Top Gainers", "kind": "market_table", "side": "left",
-         "rows": _stock_rows(stocks, lambda s: s["change_pct"] > 0,
+         "rows": _stock_rows(stocks, lambda s: (s["change_pct"] or 0) > 0,
                              lambda s: s["change_pct"], True, 15)},
         {"title": "Top Losers", "kind": "market_table", "side": "right",
-         "rows": _stock_rows(stocks, lambda s: s["change_pct"] < 0,
+         "rows": _stock_rows(stocks, lambda s: (s["change_pct"] or 0) < 0,
                              lambda s: s["change_pct"], False, 15)},
         {"title": "Top Turnover", "kind": "market_table", "side": "left",
          "rows": _stock_rows(stocks, lambda s: s["turnover"] > 0,

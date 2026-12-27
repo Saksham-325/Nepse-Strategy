@@ -801,7 +801,7 @@ def phase1_page(request, slug):
             "ratio": lambda r: r.get("volume_ratio") or 0,
             "distance": lambda r: r.get("dist_pct", r.get("ma180_dist_pct") or 0),
             "opposite": lambda r: r.get("opp_dist_pct") or 0,
-            "change": lambda r: r["change_pct"],
+            "change": lambda r: r["change_pct"] if r["change_pct"] is not None else -999,
             "volume": lambda r: r["volume"],
             "symbol": lambda r: r["symbol"],
             "atr": lambda r: r.get("atr_pct") or 0,
@@ -845,7 +845,7 @@ def market_breadth(request, direction):
                 or query in (r.get("name") or "").upper()]
     sort = request.GET.get("sort") or "change"
     sort_keys = {
-        "change": lambda r: r["change_pct"],
+        "change": lambda r: r["change_pct"] if r["change_pct"] is not None else -999,
         "volume": lambda r: r["volume"],
         "turnover": lambda r: r["turnover"],
         "symbol": lambda r: r["symbol"],
