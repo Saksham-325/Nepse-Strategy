@@ -794,7 +794,53 @@ def phase1_page(request, slug):
                 if slug == "support-resistance"
                 else "market/sideways.html"
                 if slug == "sideways-detector"
+                else "market/breakout_breakdown.html"
+                if slug == "breakout-breakdown"
                 else "market/phase1_page.html")
+    if slug == "breakout-breakdown":
+        section = context["sections"][0]
+        query = (request.GET.get("q") or "").strip().upper()
+        bo_filter = request.GET.get("bo_filter") or ""
+        bo_filters = {
+            "breakouts": lambda r: r["bo"]["direction"] == "up",
+            "breakdowns": lambda r: r["bo"]["direction"] == "down",
+            "confirmed": lambda r: r["bo"]["volume_label"] == "Confirmed"
+            and not r["bo"]["status"].startswith("False"),
+            "retest": lambda r: r["bo"]["status"].startswith("Retest"),
+            "long-window": lambda r: r["bo"]["window"] >= 120,
+            "false": lambda r: r["bo"]["status"].startswith("False"),
+            "extended": lambda r: r["bo"]["status"] == "Extended",
+        }
+        if bo_filter not in bo_filters:
+            bo_filter = ""
+        sort = request.GET.get("sort") or "score"
+        sort_keys = {
+            "score": lambda r: r["bo"]["score"],
+            "window": lambda r: r["bo"]["window"],
+            "distance": lambda r: r["bo"]["distance_pct"],
+            "volume_ratio": lambda r: r["bo"]["volume_ratio"],
+            "change": lambda r: r["change_pct"]
+            if r["change_pct"] is not None else -999,
+            "volume": lambda r: r["volume"],
+            "symbol": lambda r: r["symbol"],
+        }
+        if sort not in sort_keys:
+            sort = "score"
+
+        def _bo_rows(rows):
+            rows = [r for r in rows
+                    if (not query or query in r["symbol"].upper()
+                        or query in (r.get("name") or "").upper())
+                    and (not bo_filter or bo_filters[bo_filter](r))]
+            return sorted(rows, key=sort_keys[sort],
+                          reverse=sort not in ("distance", "symbol"))[:50]
+
+        context.update({
+            "section": section, "query": query, "sort": sort,
+            "bo_filter": bo_filter,
+            "breakouts": _bo_rows(section["breakouts"]),
+            "breakdowns": _bo_rows(section["breakdowns"]),
+        })
     if slug == "rsi-screener":
         section = context["sections"][0]
         query = (request.GET.get("q") or "").strip().upper()

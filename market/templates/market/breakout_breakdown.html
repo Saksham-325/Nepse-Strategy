@@ -1,0 +1,111 @@
+{% extends "market/base.html" %}{% load humanize %}
+{% block title %}{{ page.title }}{% endblock %}
+{% block content %}
+<style>
+.bo-head{display:flex;justify-content:space-between;gap:16px;align-items:end;flex-wrap:wrap}.bo-head h1{margin:0}
+.risk-line{color:var(--orange,#f59e0b);font-weight:600;margin:10px 0 14px}
+.guide-line{color:var(--muted,#94a3b8);margin:8px 0 0}
+.controls{display:flex;gap:10px;flex-wrap:wrap;margin:14px 0;align-items:center;max-width:100%}
+.controls input,.controls select,.controls button{padding:10px 12px;border-radius:10px;border:1px solid var(--border);background:var(--panel);color:var(--text);box-sizing:border-box;max-width:100%}
+.controls input{flex:1 1 220px;min-width:0}.controls select{flex:0 1 220px;min-width:0}.controls button{flex:0 0 auto}
+.bo-cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(160px,100%),1fr));gap:12px;margin:14px 0;max-width:100%}
+.bo-card{display:block;text-decoration:none;color:inherit;border:1px solid var(--border);border-radius:14px;padding:14px;background:var(--panel);box-sizing:border-box;min-width:0;overflow-wrap:break-word;cursor:pointer;transition:border-color .15s,transform .15s}
+.bo-card:hover{border-color:#38bdf8;transform:translateY(-1px)}
+.bo-card.active{border-color:#38bdf8;outline:2px solid rgba(56,189,248,.55);background:rgba(56,189,248,.10)}
+.bo-card .label{color:var(--muted,#94a3b8);font-size:.8rem;text-transform:uppercase;letter-spacing:.04em}
+.bo-card .value{font-size:1.7rem;font-weight:800;margin:4px 0}
+.bo-card .sub{color:var(--muted,#94a3b8);font-size:.85rem}
+.bo-grid{display:grid;grid-template-columns:1fr 1fr;gap:18px;align-items:start}
+.bo-panel{border:1px solid var(--border);border-radius:14px;padding:14px;background:var(--panel);min-width:0}
+.bo-panel h2{margin:0 0 4px}.bo-panel .panel-sub{color:var(--muted,#94a3b8);font-size:.85rem;margin:0 0 10px}
+td.num,th.num{text-align:right}
+.level{font-weight:700;white-space:nowrap}.zone-sub{color:var(--muted,#94a3b8);font-size:.8rem}
+.reasons{color:var(--muted,#94a3b8);font-size:.78rem;line-height:1.45}
+.badge-status{display:inline-block;padding:3px 9px;border-radius:999px;font-size:.78rem;font-weight:700;white-space:nowrap}
+.st-fresh{background:rgba(245,158,11,.2);color:#fbbf24}
+.st-holding,.st-retest-holding{background:rgba(16,185,129,.18);color:#34d399}
+.st-retest-rejecting{background:rgba(239,68,68,.22);color:#fca5a5}
+.st-extended{background:rgba(168,85,247,.2);color:#d8b4fe}
+.st-false-breakout,.st-false-breakdown{background:rgba(100,116,139,.25);color:#cbd5e1}
+.method{color:var(--muted,#94a3b8);font-size:.85rem;line-height:1.55;margin-top:14px}
+@media (max-width:1100px){.bo-grid{grid-template-columns:1fr}}
+@media (max-width:640px){.bo-cards{grid-template-columns:repeat(2,1fr);gap:10px}.bo-card{padding:12px}.bo-card .value{font-size:1.35rem}.controls{flex-direction:column;align-items:stretch}.controls input,.controls select,.controls button{width:100%;flex:1 1 auto}}
+</style>
+<div class="bo-head"><div><p class="muted">Premium Services</p><h1>{{ page.title }}</h1>
+<p class="muted">{{ page.description }}</p></div>
+<p class="muted">Data as of: <strong>{{ latest_date|default:"no data" }}</strong> · {{ section.summary.total }} stocks</p></div>
+<p class="guide-line">{{ section.guide_line }}</p>
+<p class="risk-line">{{ section.risk_line }}</p>
+<div class="bo-cards">
+<a class="bo-card{% if not bo_filter %} active{% endif %}" href="?q={{ query|urlencode }}&sort={{ sort }}"><div class="label">All Events</div><div class="value">{{ section.summary.total }}</div><div class="sub">last 10 sessions</div></a>
+<a class="bo-card{% if bo_filter == 'breakouts' %} active{% endif %}" href="?{% if bo_filter != 'breakouts' %}bo_filter=breakouts&{% endif %}q={{ query|urlencode }}&sort={{ sort }}"><div class="label">Breakouts</div><div class="value">{{ section.summary.breakouts }}</div><div class="sub">close above range high</div></a>
+<a class="bo-card{% if bo_filter == 'breakdowns' %} active{% endif %}" href="?{% if bo_filter != 'breakdowns' %}bo_filter=breakdowns&{% endif %}q={{ query|urlencode }}&sort={{ sort }}"><div class="label">Breakdowns</div><div class="value">{{ section.summary.breakdowns }}</div><div class="sub">close below range low</div></a>
+<a class="bo-card{% if bo_filter == 'confirmed' %} active{% endif %}" href="?{% if bo_filter != 'confirmed' %}bo_filter=confirmed&{% endif %}q={{ query|urlencode }}&sort={{ sort }}"><div class="label">Volume Confirmed</div><div class="value">{{ section.summary.confirmed }}</div><div class="sub">event volume 1.5x+</div></a>
+<a class="bo-card{% if bo_filter == 'retest' %} active{% endif %}" href="?{% if bo_filter != 'retest' %}bo_filter=retest&{% endif %}q={{ query|urlencode }}&sort={{ sort }}"><div class="label">Retest</div><div class="value">{{ section.summary.retest }}</div><div class="sub">back at the level, holding</div></a>
+<a class="bo-card{% if bo_filter == 'long-window' %} active{% endif %}" href="?{% if bo_filter != 'long-window' %}bo_filter=long-window&{% endif %}q={{ query|urlencode }}&sort={{ sort }}"><div class="label">120D / 250D</div><div class="value">{{ section.summary.long_window }}</div><div class="sub">long range broken</div></a>
+<a class="bo-card{% if bo_filter == 'false' %} active{% endif %}" href="?{% if bo_filter != 'false' %}bo_filter=false&{% endif %}q={{ query|urlencode }}&sort={{ sort }}"><div class="label">False</div><div class="value">{{ section.summary.false_events }}</div><div class="sub">closed back inside range</div></a>
+<a class="bo-card{% if bo_filter == 'extended' %} active{% endif %}" href="?{% if bo_filter != 'extended' %}bo_filter=extended&{% endif %}q={{ query|urlencode }}&sort={{ sort }}"><div class="label">Extended</div><div class="value">{{ section.summary.extended }}</div><div class="sub">8%+ beyond level, do not chase</div></a>
+</div>
+
+<form class="controls" method="get">
+{% if bo_filter %}<input type="hidden" name="bo_filter" value="{{ bo_filter }}">{% endif %}
+<input type="search" name="q" value="{{ query }}" placeholder="Search symbol or company">
+<select name="sort">
+<option value="score" {% if sort == "score" %}selected{% endif %}>Strongest first</option>
+<option value="window" {% if sort == "window" %}selected{% endif %}>Longest window</option>
+<option value="distance" {% if sort == "distance" %}selected{% endif %}>Closest to level</option>
+<option value="volume_ratio" {% if sort == "volume_ratio" %}selected{% endif %}>Event volume ratio</option>
+<option value="change" {% if sort == "change" %}selected{% endif %}>Change %</option>
+<option value="volume" {% if sort == "volume" %}selected{% endif %}>Volume</option>
+<option value="symbol" {% if sort == "symbol" %}selected{% endif %}>Symbol A–Z</option>
+</select>
+<button type="submit">Search</button>
+{% if bo_filter %}<a href="?q={{ query|urlencode }}&sort={{ sort }}">Clear filter</a>{% endif %}{% if query %}<a href="{% url 'phase1_page' 'breakout-breakdown' %}{% if bo_filter %}?bo_filter={{ bo_filter }}{% endif %}">Clear search</a>{% endif %}
+</form>
+
+<div class="bo-grid">
+<section class="bo-panel"><h2>Breakouts</h2>
+<p class="panel-sub">Daily close above the prior 20/60/120/250-day high. Buy Watch only while price holds above the level.</p>
+<div style="overflow-x:auto"><table>
+<tr><th>Stock</th><th class="num">Price</th><th class="num">Breakout Level</th>
+<th class="num">Distance</th><th class="num">Event Volume</th><th>Status</th><th class="num">Strength</th></tr>
+{% for s in breakouts %}
+<tr>
+<td><a href="{% url 'stock_detail' s.symbol %}">{{ s.symbol }}</a><div class="muted">{{ s.name }}</div>
+<div class="reasons">{{ s.bo.reasons|join:" · " }}</div></td>
+<td class="num">Rs. {{ s.close|floatformat:1 }}<div class="zone-sub {% if s.change_pct > 0 %}valid{% elif s.change_pct < 0 %}invalid{% endif %}">{% if s.change_pct is not None %}{{ s.change_pct|floatformat:2 }}%{% else %}—{% endif %}</div></td>
+<td class="num"><span class="level">Rs. {{ s.bo.level|floatformat:1 }}</span>
+<div class="zone-sub">{{ s.bo.window }}D high · {{ s.bo.event_date }}{% if s.bo.days_since %} · {{ s.bo.days_since }}d ago{% else %} · today{% endif %}</div></td>
+<td class="num">+{{ s.bo.distance_pct|floatformat:1 }}%<div class="zone-sub">above level</div></td>
+<td class="num">{{ s.bo.volume_ratio|floatformat:1 }}x<div class="zone-sub">{{ s.bo.volume_label }} · today {{ s.volume|intcomma }}</div></td>
+<td><span class="badge-status st-{{ s.bo.status|slugify }}">{{ s.bo.status }}</span>
+<div class="zone-sub">{{ s.bo.action }}</div></td>
+<td class="num">{{ s.bo.strength }} · {{ s.bo.score }}</td>
+</tr>
+{% empty %}<tr><td colspan="7">No breakouts{% if bo_filter %} in this filter{% endif %}{% if query %} matching “{{ query }}”{% endif %} in the last 10 sessions.</td></tr>{% endfor %}
+</table></div></section>
+
+<section class="bo-panel"><h2>Breakdowns</h2>
+<p class="panel-sub">Daily close below the prior 20/60/120/250-day low. Avoid / Exit Watch while price stays below the level.</p>
+<div style="overflow-x:auto"><table>
+<tr><th>Stock</th><th class="num">Price</th><th class="num">Breakdown Level</th>
+<th class="num">Distance</th><th class="num">Event Volume</th><th>Status</th><th class="num">Strength</th></tr>
+{% for s in breakdowns %}
+<tr>
+<td><a href="{% url 'stock_detail' s.symbol %}">{{ s.symbol }}</a><div class="muted">{{ s.name }}</div>
+<div class="reasons">{{ s.bo.reasons|join:" · " }}</div></td>
+<td class="num">Rs. {{ s.close|floatformat:1 }}<div class="zone-sub {% if s.change_pct > 0 %}valid{% elif s.change_pct < 0 %}invalid{% endif %}">{% if s.change_pct is not None %}{{ s.change_pct|floatformat:2 }}%{% else %}—{% endif %}</div></td>
+<td class="num"><span class="level">Rs. {{ s.bo.level|floatformat:1 }}</span>
+<div class="zone-sub">{{ s.bo.window }}D low · {{ s.bo.event_date }}{% if s.bo.days_since %} · {{ s.bo.days_since }}d ago{% else %} · today{% endif %}</div></td>
+<td class="num">-{{ s.bo.distance_pct|floatformat:1 }}%<div class="zone-sub">below level</div></td>
+<td class="num">{{ s.bo.volume_ratio|floatformat:1 }}x<div class="zone-sub">{{ s.bo.volume_label }} · today {{ s.volume|intcomma }}</div></td>
+<td><span class="badge-status st-{{ s.bo.status|slugify }}">{{ s.bo.status }}</span>
+<div class="zone-sub">{{ s.bo.action }}</div></td>
+<td class="num">{{ s.bo.strength }} · {{ s.bo.score }}</td>
+</tr>
+{% empty %}<tr><td colspan="7">No breakdowns{% if bo_filter %} in this filter{% endif %}{% if query %} matching “{{ query }}”{% endif %} in the last 10 sessions.</td></tr>{% endfor %}
+</table></div></section>
+</div>
+
+<p class="method">Method: bonus/right-adjusted daily candles, ordinary shares only, 20-day average volume at least 500. Windows are 20, 60, 120 and 250 trading days (250D is about 1 year) and a window counts only when that many prior candles exist. The level is the prior window high/low excluding the event day; the event is a daily close at least 0.3% beyond the level after closing inside the range the day before, so an intraday wick alone never counts. Events from the last 10 sessions are shown with Fresh, Holding, Retest, Extended or False status. Event volume compares the breakout day with its prior 20-day average. Strength is a transparent score (window length, volume, distance, holding behaviour), not a probability and not a guarantee. Invalidation is a close back through the level.</p>
+{% endblock %}

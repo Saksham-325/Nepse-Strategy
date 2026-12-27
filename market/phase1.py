@@ -18,6 +18,7 @@ from django.db.models import Case, Count, IntegerField, Max, Min, Q, Sum, When
 
 from .indicators import rsi as rsi_series
 from .adjusted import adjusted_candles
+from .breakout import breakout_events
 from .levels import support_resistance
 from .models import Broker, BrokerDailySummary, Company, DailyPrice, PrecomputedSnapshot
 from .scanner import is_ordinary_share
@@ -267,7 +268,7 @@ def sideways_base(candles, volume_ratio=0):
 
 def load_snapshot():
     """Per-stock metrics; served from precomputed snapshot when fresh."""
-    return _stored("phase1-snapshot-v8", _price_fingerprint(),
+    return _stored("phase1-snapshot-v9", _price_fingerprint(),
                    _load_snapshot_uncached)
 
 
@@ -282,7 +283,7 @@ def _load_snapshot_uncached():
     # Trading-day cutoffs from stored dates (not calendar guesses).
     dates = list(
         DailyPrice.objects.values_list("date", flat=True)
-        .distinct().order_by("-date")[:260]
+        .distinct().order_by("-date")[:285]
     )
     cutoff_260 = dates[-1] if dates else latest
     cutoff_180 = dates[179] if len(dates) > 179 else cutoff_260
@@ -309,7 +310,8 @@ def _load_snapshot_uncached():
             year_extremes[row["company_id"]] = row
         print(f"  extremes {n}/{len(batches)} batches", flush=True)
 
-    # Grouped load of the last ~260 trading days, batched by company.
+    # Grouped load of the last ~285 trading days (a true prior-250D
+    # breakout window needs 250 prior candles + event lookback).
     # Only the columns the metrics use; ascending company order matches
     # the old single-query load exactly.
     grouped = defaultdict(list)
@@ -390,8 +392,8 @@ def _load_snapshot_uncached():
         rsi_now = rsi_values[-1] if rsi_values else None
         rsi_prev = rsi_values[-6] if len(rsi_values) > 6 else None
         # Circuit counts over loaded window (~260 trading days).
-        upper = sum(1 for r in returns if r * 100 >= CIRCUIT_PCT)
-        lower = sum(1 for r in returns if r * 100 <= -CIRCUIT_PCT)
+        upper = sum(1 for r in returns[-260:] if r * 100 >= CIRCUIT_PCT)
+        lower = sum(1 for r in returns[-260:] if r * 100 <= -CIRCUIT_PCT)
         # Sideways: 60D range tight + low drift.
         seg60 = candles[-60:]
         hi60 = max(c["high"] for c in seg60)
@@ -435,6 +437,7 @@ def _load_snapshot_uncached():
         resistance2_zone = _zone("resistance_2")
         vol_ratio_now = (volumes[-1] / avg_vol20) if avg_vol20 else 0
         sideways = sideways_base(adj_candles, vol_ratio_now)
+        breakout_detail, breakdown_detail = breakout_events(adj_candles)
         stocks.append({
             "symbol": company.symbol, "name": company.name,
             "sector": company.sector or "",
@@ -478,6 +481,8 @@ def _load_snapshot_uncached():
             "support2_zone": support2_zone,
             "resistance2_zone": resistance2_zone,
             "sideways": sideways,
+            "breakout_detail": breakout_detail,
+            "breakdown_detail": breakdown_detail,
         })
         s = stocks[-1]
         s["year_low_dist_pct"] = (
@@ -582,7 +587,7 @@ def precompute_phase1():
     """Force-refresh both snapshots (called by daily_update)."""
     cache.clear()
     print("precompute: stock snapshot...", flush=True)
-    snap = _stored("phase1-snapshot-v8", _price_fingerprint(),
+    snap = _stored("phase1-snapshot-v9", _price_fingerprint(),
                    _load_snapshot_uncached, force=True)
     print(f"precompute: stock snapshot saved ({len(snap['stocks'])} stocks); "
           "broker snapshot...", flush=True)
@@ -1185,6 +1190,50 @@ def _sideways_page(snap, broker):
                           "range with volume, and keep a stop below "
                           "the range."}]
 
+
+def _breakout_page(snap, broker):
+    """Breakout left / Breakdown right: 20/60/120/250D windows on
+    adjusted candles, last-10-session events with Fresh / Holding /
+    Retest / Extended / False status (see breakout.py). No AI
+    Decision box; each row carries its own status and action."""
+    def rows(key):
+        out = []
+        for s in snap["stocks"]:
+            detail = s.get(key)
+            if detail:
+                out.append(dict(s, bo=detail))
+        out.sort(key=lambda s: s["bo"]["score"], reverse=True)
+        return out
+    breakouts = rows("breakout_detail")
+    breakdowns = rows("breakdown_detail")
+    both = breakouts + breakdowns
+    summary = {
+        "total": len(both),
+        "breakouts": len(breakouts),
+        "breakdowns": len(breakdowns),
+        "confirmed": sum(1 for s in both
+                         if s["bo"]["volume_label"] == "Confirmed"
+                         and not s["bo"]["status"].startswith("False")),
+        "retest": sum(1 for s in both
+                      if s["bo"]["status"].startswith("Retest")),
+        "long_window": sum(1 for s in both if s["bo"]["window"] >= 120),
+        "false_events": sum(1 for s in both
+                            if s["bo"]["status"].startswith("False")),
+        "extended": sum(1 for s in both
+                        if s["bo"]["status"] == "Extended"),
+    }
+    return [{"title": "Stocks", "kind": "breakout", "rows": both,
+             "breakouts": breakouts, "breakdowns": breakdowns,
+             "summary": summary,
+             "guide_line": "20, 60, 120 and 250-day range breakouts "
+                           "and breakdowns from the last 10 sessions - "
+                           "not only 60 days. A longer window broken "
+                           "is a stronger signal.",
+             "risk_line": "A breakout that closes back below its "
+                          "level has failed. Do not chase Extended "
+                          "stocks far beyond the level."}]
+
+
 def _generic_stock_page(predicate, sort_key, reverse, decision_fn):
     def builder(snap, broker):
         rows = _stock_rows(snap["stocks"], predicate, sort_key, reverse)
@@ -1262,28 +1311,9 @@ _page("sideways-detector", "Sideways Stock Detector", "Premium Services",
       "volume contraction and breakout watch.",
       _sideways_page)
 _page("breakout-breakdown", "Breakout / Breakdown Stocks", "Premium Services",
-      "Close beyond prior 60-day high/low. Volume confirms or rejects.",
-      lambda snap, broker: [
-          {"title": "Breakouts (close > prior 60D high)", "kind": "stock",
-           "rows": [dict(s, decision=_decision(
-               "Breakout" + (" Confirmed by Volume"
-                             if s["volume_ratio"] >= 1.5 else " — Weak Volume"),
-               "Buy Watch on retest" if s["volume_ratio"] >= 1.5
-               else "Wait — false breakout risk",
-               f"Closed Rs.{s['close']:.0f} above 60D high, "
-               f"{s['volume_ratio']:.1f}x volume.",
-               "Do not chase far above breakout; invalidation below breakout level."))
-               for s in _stock_rows(snap["stocks"], lambda s: s["breakout"],
-                                    lambda s: s["volume_ratio"], True)]},
-          {"title": "Breakdowns (close < prior 60D low)", "kind": "stock",
-           "rows": [dict(s, decision=_decision(
-               "Breakdown", "Avoid / Exit Watch",
-               f"Closed Rs.{s['close']:.0f} below 60D low, "
-               f"{s['volume_ratio']:.1f}x volume.",
-               "Catching falling stocks needs a new base first."))
-               for s in _stock_rows(snap["stocks"], lambda s: s["breakdown"],
-                                    lambda s: s["volume_ratio"], True)]},
-      ])
+      "20/60/120/250-day range breakouts and breakdowns: level, "
+      "volume confirmation, retest and false-breakout status.",
+      _breakout_page)
 _page("broker-favorite", "Broker Favorite", "Broker Zone",
       "Broker-client pairs with persistent net buying over stored 30 days.",
       lambda snap, broker: [{"title": "Persistent Net Buying (30D)",
@@ -1366,7 +1396,8 @@ def phase1_page(slug, window=1):
                                        "unusual-volume", "stock-volatility",
                                        "circuit-counts", "rsi-screener",
                                        "support-resistance",
-                                       "sideways-detector")
+                                       "sideways-detector",
+                                       "breakout-breakdown")
                      else snap["market"].get("decision"))
     if slug == "broker-top-buy-sell" and broker.get("top", {}).get("decision"):
         page_decision = broker["top"]["decision"]
