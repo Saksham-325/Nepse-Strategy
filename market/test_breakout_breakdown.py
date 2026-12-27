@@ -144,6 +144,9 @@ class BreakoutPageTests(TestCase):
         response = self.client.get(url)
         self.assertEqual(response.status_code, 200)
         self.assertContains(response, "BOCO")
+        # Long reason text under the symbol is removed (clean rows).
+        self.assertNotContains(response, 'class="reasons"')
+        self.assertNotContains(response, "broken on close")
         self.assertContains(response, "DOWNCO")
         self.assertContains(response, "250D high")
         self.assertContains(response, "False Breakout")

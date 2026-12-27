@@ -20,7 +20,6 @@
 .bo-panel h2{margin:0 0 4px}.bo-panel .panel-sub{color:var(--muted,#94a3b8);font-size:.85rem;margin:0 0 10px}
 td.num,th.num{text-align:right}
 .level{font-weight:700;white-space:nowrap}.zone-sub{color:var(--muted,#94a3b8);font-size:.8rem}
-.reasons{color:var(--muted,#94a3b8);font-size:.78rem;line-height:1.45}
 .badge-status{display:inline-block;padding:3px 9px;border-radius:999px;font-size:.78rem;font-weight:700;white-space:nowrap}
 .st-fresh{background:rgba(245,158,11,.2);color:#fbbf24}
 .st-holding,.st-retest-holding{background:rgba(16,185,129,.18);color:#34d399}
@@ -71,8 +70,7 @@ td.num,th.num{text-align:right}
 <th class="num">Distance</th><th class="num">Event Volume</th><th>Status</th><th class="num">Strength</th></tr>
 {% for s in breakouts %}
 <tr>
-<td><a href="{% url 'stock_detail' s.symbol %}">{{ s.symbol }}</a><div class="muted">{{ s.name }}</div>
-<div class="reasons">{{ s.bo.reasons|join:" · " }}</div></td>
+<td><a href="{% url 'stock_detail' s.symbol %}">{{ s.symbol }}</a><div class="muted">{{ s.name }}</div></td>
 <td class="num">Rs. {{ s.close|floatformat:1 }}<div class="zone-sub {% if s.change_pct > 0 %}valid{% elif s.change_pct < 0 %}invalid{% endif %}">{% if s.change_pct is not None %}{{ s.change_pct|floatformat:2 }}%{% else %}—{% endif %}</div></td>
 <td class="num"><span class="level">Rs. {{ s.bo.level|floatformat:1 }}</span>
 <div class="zone-sub">{{ s.bo.window }}D high · {{ s.bo.event_date }}{% if s.bo.days_since %} · {{ s.bo.days_since }}d ago{% else %} · today{% endif %}</div></td>
@@ -92,8 +90,7 @@ td.num,th.num{text-align:right}
 <th class="num">Distance</th><th class="num">Event Volume</th><th>Status</th><th class="num">Strength</th></tr>
 {% for s in breakdowns %}
 <tr>
-<td><a href="{% url 'stock_detail' s.symbol %}">{{ s.symbol }}</a><div class="muted">{{ s.name }}</div>
-<div class="reasons">{{ s.bo.reasons|join:" · " }}</div></td>
+<td><a href="{% url 'stock_detail' s.symbol %}">{{ s.symbol }}</a><div class="muted">{{ s.name }}</div></td>
 <td class="num">Rs. {{ s.close|floatformat:1 }}<div class="zone-sub {% if s.change_pct > 0 %}valid{% elif s.change_pct < 0 %}invalid{% endif %}">{% if s.change_pct is not None %}{{ s.change_pct|floatformat:2 }}%{% else %}—{% endif %}</div></td>
 <td class="num"><span class="level">Rs. {{ s.bo.level|floatformat:1 }}</span>
 <div class="zone-sub">{{ s.bo.window }}D low · {{ s.bo.event_date }}{% if s.bo.days_since %} · {{ s.bo.days_since }}d ago{% else %} · today{% endif %}</div></td>
