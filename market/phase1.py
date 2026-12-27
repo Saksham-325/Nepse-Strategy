@@ -748,6 +748,20 @@ def _below_180_page(snap, broker):
                           "until a base and reversal confirmation form."}]
 
 
+def _unusual_volume_page(snap, broker):
+    """Informational page (Alex 2026-12-27): clean professional table
+    like Near/Below-180 pages — no AI Decision box, no RSI/Verdict/
+    Why-Risk columns, one concise risk line."""
+    rows = [dict(s) for s in snap["stocks"]
+            if (s.get("volume_ratio") or 0) >= 2
+            and (s.get("volume") or 0) >= 1000]
+    rows.sort(key=lambda s: s["volume_ratio"], reverse=True)
+    return [{"title": "Stocks", "kind": "unusual_volume", "rows": rows,
+             "risk_line": "Unusual volume can be distribution or bulk/"
+                          "cross contracts — check price direction and "
+                          "Broker Zone before acting."}]
+
+
 def _generic_stock_page(predicate, sort_key, reverse, decision_fn):
     def builder(snap, broker):
         rows = _stock_rows(snap["stocks"], predicate, sort_key, reverse)
@@ -803,18 +817,8 @@ _page("below-180d-average", "Below 180-Day Average", "Premium Services",
       "Stocks trading below their 180-day average price.",
       _below_180_page)
 _page("unusual-volume", "Unusual Volume", "Premium Services",
-      "Volume at least 2x the 20-day average. Direction of close matters.",
-      _generic_stock_page(
-          lambda s: s["volume_ratio"] >= 2 and s["volume"] >= 1000,
-          lambda s: s["volume_ratio"], True,
-          lambda s: _decision(
-              "Unusual Volume — Buying" if s["change_pct"] > 0
-              else "Unusual Volume — Selling/Distribution Risk",
-              "Buy Watch — confirm breakout" if s["change_pct"] > 0
-              else "Avoid / Exit Watch",
-              f"{s['volume_ratio']:.1f}x normal volume with "
-              f"{s['change_pct']:+.1f}% close.",
-              "Bulk/cross contracts can fake volume; verify in Broker Zone.")))
+      "Stocks trading at least 2x their 20-day average volume.",
+      _unusual_volume_page)
 _page("stock-volatility", "Stock Volatility", "Premium Services",
       "Annualised volatility from 20-day returns. High volatility = smaller position.",
       _generic_stock_page(
@@ -999,7 +1003,8 @@ def phase1_page(slug, window=1):
     page_decision = (None if slug in ("market", "market-toppers",
                                        "top-gainers-losers", "near-1y-low",
                                        "near-1y-high", "near-alltime-low",
-                                       "near-alltime-high", "below-180d-average")
+                                       "near-alltime-high", "below-180d-average",
+                                       "unusual-volume")
                      else snap["market"].get("decision"))
     if slug == "broker-top-buy-sell" and broker.get("top", {}).get("decision"):
         page_decision = broker["top"]["decision"]
