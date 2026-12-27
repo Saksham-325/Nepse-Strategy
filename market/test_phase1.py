@@ -87,7 +87,7 @@ class Phase1Tests(TestCase):
                         "near-1y-low", "near-1y-high",
                         "near-alltime-low", "near-alltime-high",
                         "below-180d-average", "unusual-volume", "stock-volatility",
-                        "circuit-counts", "rsi-screener"):
+                        "circuit-counts", "rsi-screener", "support-resistance"):
                 # These pages have no AI Decision box by design.
                 self.assertNotContains(response, "AI Decision")
             else:

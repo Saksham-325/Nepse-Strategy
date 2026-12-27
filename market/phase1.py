@@ -17,6 +17,7 @@ from django.db import OperationalError, connection
 from django.db.models import Case, Count, IntegerField, Max, Min, Q, Sum, When
 
 from .indicators import rsi as rsi_series
+from .adjusted import adjusted_candles
 from .levels import support_resistance
 from .models import Broker, BrokerDailySummary, Company, DailyPrice, PrecomputedSnapshot
 from .scanner import is_ordinary_share
@@ -115,7 +116,7 @@ def _decision(verdict, action, why, risk):
 
 def load_snapshot():
     """Per-stock metrics; served from precomputed snapshot when fresh."""
-    return _stored("phase1-snapshot-v6", _price_fingerprint(),
+    return _stored("phase1-snapshot-v7", _price_fingerprint(),
                    _load_snapshot_uncached)
 
 
@@ -258,12 +259,29 @@ def _load_snapshot_uncached():
             breakdown = close < min(c["low"] for c in prior)
         ext = extremes.get(cid, {})
         yext = year_extremes.get(cid, {})
-        sr = support_resistance(candles) if len(candles) >= 60 else None
+        # S/R from ADJUSTED candles: bonus/right gaps in raw history
+        # create fake swing levels (MAKAR/HLBSL lesson 2026-12-27).
+        # Latest price is never scaled, so zones stay at real levels.
+        adj_candles, _adj_events = adjusted_candles(
+            candles, symbol=company.symbol)
+        sr = support_resistance(adj_candles) if len(candles) >= 60 else None
         support = sr["support_1"]["center"] if sr and sr.get("support_1") else None
         resistance = (
             sr["resistance_1"]["center"]
             if sr and sr.get("resistance_1") else None
         )
+        def _zone(key):
+            z = sr.get(key) if sr else None
+            if not z:
+                return None
+            width_pct = _pct(z["high"] - z["low"], z["center"])
+            return {**z, "width_pct": round(width_pct, 2),
+                    "strength": ("Strong" if z["score"] >= 70 else
+                                 "Moderate" if z["score"] >= 45 else "Weak")}
+        support_zone = _zone("support_1")
+        resistance_zone = _zone("resistance_1")
+        support2_zone = _zone("support_2")
+        resistance2_zone = _zone("resistance_2")
         stocks.append({
             "symbol": company.symbol, "name": company.name,
             "sector": company.sector or "",
@@ -294,6 +312,18 @@ def _load_snapshot_uncached():
             "support_dist_pct": _pct(close - support, support) if support else None,
             "resistance_dist_pct": _pct(resistance - close, close)
             if resistance else None,
+            # Distance to the NEAREST EDGE of the zone (what price must
+            # travel to test the level), not just the center.
+            "support_edge_dist_pct": (
+                _pct(close - support_zone["high"], close)
+                if support_zone else None),
+            "resistance_edge_dist_pct": (
+                _pct(resistance_zone["low"] - close, close)
+                if resistance_zone else None),
+            "support_zone": support_zone,
+            "resistance_zone": resistance_zone,
+            "support2_zone": support2_zone,
+            "resistance2_zone": resistance2_zone,
         })
         s = stocks[-1]
         s["year_low_dist_pct"] = (
@@ -324,6 +354,29 @@ def _load_snapshot_uncached():
             None if a is None else
             "Low" if a < 2 else "Moderate" if a < 4 else
             "High" if a < 6 else "Very High")
+
+    for s in stocks:
+        sd = s.get("support_edge_dist_pct")
+        rd = s.get("resistance_edge_dist_pct")
+        vol_r = s.get("volume_ratio") or 0
+        if s.get("breakout"):
+            s["sr_status"] = "Breakout"
+        elif s.get("breakdown"):
+            s["sr_status"] = "Breakdown"
+        elif rd is not None and rd <= 3 and vol_r >= 1.5:
+            s["sr_status"] = "Breakout Watch"
+        elif sd is not None and sd <= 3 and vol_r >= 1.5 and (s["change_pct"] or 0) < 0:
+            s["sr_status"] = "Breakdown Watch"
+        elif sd is not None and sd <= 3 and (rd is None or sd <= rd):
+            s["sr_status"] = "Near Support"
+        elif rd is not None and rd <= 3:
+            s["sr_status"] = "Near Resistance"
+        elif s.get("support_zone") or s.get("resistance_zone"):
+            s["sr_status"] = "Mid-Range"
+        else:
+            s["sr_status"] = None
+        dists = [d for d in (sd, rd) if d is not None]
+        s["sr_nearest_dist_pct"] = min(dists) if dists else None
 
     adv = sum(1 for s in stocks if (s["change_pct"] or 0) > 0.05)
     dec = sum(1 for s in stocks if (s["change_pct"] or 0) < -0.05)
@@ -375,7 +428,7 @@ def precompute_phase1():
     """Force-refresh both snapshots (called by daily_update)."""
     cache.clear()
     print("precompute: stock snapshot...", flush=True)
-    snap = _stored("phase1-snapshot-v6", _price_fingerprint(),
+    snap = _stored("phase1-snapshot-v7", _price_fingerprint(),
                    _load_snapshot_uncached, force=True)
     print(f"precompute: stock snapshot saved ({len(snap['stocks'])} stocks); "
           "broker snapshot...", flush=True)
@@ -913,6 +966,35 @@ def _rsi_screener_page(snap, broker):
                           "with price structure and volume before acting."}]
 
 
+def _sr_page(snap, broker):
+    """Professional Support/Resistance table: pivot-cluster zones from
+    adjusted candles (snapshot), strength from touches/volume/recency/
+    confluence, edge distance, breakout/breakdown watch. No invented
+    levels - stocks without a zone are excluded, never guessed."""
+    rows = [dict(s) for s in snap["stocks"]
+            if s.get("support_zone") or s.get("resistance_zone")]
+    rows.sort(key=lambda s: s["sr_nearest_dist_pct"]
+              if s.get("sr_nearest_dist_pct") is not None else 999)
+    def count(status):
+        return sum(1 for s in rows if s.get("sr_status") == status)
+    summary = {
+        "total": len(rows),
+        "near_support": count("Near Support"),
+        "near_resistance": count("Near Resistance"),
+        "breakout_watch": count("Breakout Watch") + count("Breakout"),
+        "breakdown_watch": count("Breakdown Watch") + count("Breakdown"),
+        "strong_support": sum(1 for s in rows if s.get("support_zone")
+                              and s["support_zone"]["strength"] == "Strong"),
+        "strong_resistance": sum(1 for s in rows if s.get("resistance_zone")
+                                 and s["resistance_zone"]["strength"] == "Strong"),
+    }
+    return [{"title": "Stocks", "kind": "support_resistance",
+             "rows": rows, "summary": summary,
+             "risk_line": "Levels are zones, not exact prices - a daily "
+                          "close through the zone with volume "
+                          "invalidates it. Confirm before acting."}]
+
+
 def _generic_stock_page(predicate, sort_key, reverse, decision_fn):
     def builder(snap, broker):
         rows = _stock_rows(snap["stocks"], predicate, sort_key, reverse)
@@ -981,26 +1063,9 @@ _page("rsi-screener", "RSI Screener", "Premium Services",
       "Overbought RSI above 70 on the left, oversold RSI below 30 on the right.",
       _rsi_screener_page)
 _page("support-resistance", "Support / Resistance Table", "Premium Services",
-      "Nearest calculated support/resistance zones and distance from close.",
-      _generic_stock_page(
-          lambda s: s["support"] or s["resistance"],
-          lambda s: min(
-              s["support_dist_pct"] if s["support_dist_pct"] is not None else 999,
-              s["resistance_dist_pct"]
-              if s["resistance_dist_pct"] is not None else 999),
-          False,
-          lambda s: _decision(
-              "Near Support" if (s["support_dist_pct"] or 999) <= 3 else
-              "Near Resistance" if (s["resistance_dist_pct"] or 999) <= 3
-              else "Mid-Range",
-              "Buy Watch at support with reversal"
-              if (s["support_dist_pct"] or 999) <= 3 else
-              "Wait — resistance overhead"
-              if (s["resistance_dist_pct"] or 999) <= 3 else "Wait",
-              f"Support Rs.{s['support']:.0f} / Resistance "
-              f"Rs.{s['resistance']:.0f}." if s["support"] and s["resistance"]
-              else "One-sided levels only from stored history.",
-              "Levels are zones, not exact prices; close below support invalidates.")))
+      "Nearest support/resistance zones from adjusted candles: strength, "
+      "distance and breakout/breakdown watch.",
+      _sr_page)
 _page("sideways-detector", "Sideways Stock Detector", "Premium Services",
       "Tight 60-day bases. Sideways + accumulation + breakout volume is the setup.",
       _generic_stock_page(
@@ -1114,7 +1179,8 @@ def phase1_page(slug, window=1):
                                        "near-1y-high", "near-alltime-low",
                                        "near-alltime-high", "below-180d-average",
                                        "unusual-volume", "stock-volatility",
-                                       "circuit-counts", "rsi-screener")
+                                       "circuit-counts", "rsi-screener",
+                                       "support-resistance")
                      else snap["market"].get("decision"))
     if slug == "broker-top-buy-sell" and broker.get("top", {}).get("decision"):
         page_decision = broker["top"]["decision"]

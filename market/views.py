@@ -790,6 +790,8 @@ def phase1_page(request, slug):
                 if slug == "circuit-counts"
                 else "market/rsi_screener.html"
                 if slug == "rsi-screener"
+                else "market/support_resistance.html"
+                if slug == "support-resistance"
                 else "market/phase1_page.html")
     if slug == "rsi-screener":
         section = context["sections"][0]
@@ -802,7 +804,7 @@ def phase1_page(request, slug):
         section["oversold"] = [r for r in section["oversold"] if _match(r)]
         context.update({"section": section, "query": query,
                         "total": len(section["overbought"]) + len(section["oversold"])})
-    if slug in NEAR_HIGH_LOW_SLUGS or slug in ("below-180d-average", "unusual-volume", "stock-volatility"):
+    if slug in NEAR_HIGH_LOW_SLUGS or slug in ("below-180d-average", "unusual-volume", "stock-volatility", "support-resistance"):
         section = context["sections"][0]
         query = (request.GET.get("q") or "").strip().upper()
         rows = section["rows"]
@@ -811,7 +813,8 @@ def phase1_page(request, slug):
                     or query in (r.get("name") or "").upper()]
         sort = request.GET.get("sort") or (
             "ratio" if slug == "unusual-volume"
-            else "atr" if slug == "stock-volatility" else "distance")
+            else "atr" if slug == "stock-volatility"
+            else "nearest" if slug == "support-resistance" else "distance")
         sort_keys = {
             "ratio": lambda r: r.get("volume_ratio") or 0,
             "distance": lambda r: r.get("dist_pct", r.get("ma180_dist_pct") or 0),
@@ -824,11 +827,16 @@ def phase1_page(request, slug):
             "range": lambda r: r.get("daily_range_pct") or 0,
             "percentile": lambda r: r.get("vol_percentile") or 0,
             "expansion": lambda r: r.get("expansion_ratio") or 0,
+            "nearest": lambda r: r.get("sr_nearest_dist_pct") if r.get("sr_nearest_dist_pct") is not None else 999,
+            "support_dist": lambda r: r.get("support_edge_dist_pct") if r.get("support_edge_dist_pct") is not None else 999,
+            "resistance_dist": lambda r: r.get("resistance_edge_dist_pct") if r.get("resistance_edge_dist_pct") is not None else 999,
+            "strength": lambda r: max((r.get("support_zone") or {}).get("score") or 0,
+                                      (r.get("resistance_zone") or {}).get("score") or 0),
         }
         if sort not in sort_keys:
-            sort = ("ratio" if slug == "unusual-volume" else "atr" if slug == "stock-volatility" else "distance")
+            sort = ("ratio" if slug == "unusual-volume" else "atr" if slug == "stock-volatility" else "nearest" if slug == "support-resistance" else "distance")
         rows = sorted(rows, key=sort_keys[sort],
-                      reverse=sort in ("change", "volume", "opposite", "ratio", "atr", "realized", "range", "percentile", "expansion"))
+                      reverse=sort in ("change", "volume", "opposite", "ratio", "atr", "realized", "range", "percentile", "expansion", "strength"))
         page = Paginator(rows, 50).get_page(request.GET.get("page"))
         context.update({"section": section, "page_obj": page,
                         "query": query, "sort": sort, "total": len(rows)})
