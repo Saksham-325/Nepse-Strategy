@@ -786,7 +786,22 @@ def phase1_page(request, slug):
                 if slug == "unusual-volume"
                 else "market/volatility.html"
                 if slug == "stock-volatility"
+                else "market/circuit_coming_soon.html"
+                if slug == "circuit-counts"
+                else "market/rsi_screener.html"
+                if slug == "rsi-screener"
                 else "market/phase1_page.html")
+    if slug == "rsi-screener":
+        section = context["sections"][0]
+        query = (request.GET.get("q") or "").strip().upper()
+        def _match(r):
+            return (not query or query in r["symbol"].upper()
+                    or query in (r.get("name") or "").upper())
+        section = dict(section)
+        section["overbought"] = [r for r in section["overbought"] if _match(r)]
+        section["oversold"] = [r for r in section["oversold"] if _match(r)]
+        context.update({"section": section, "query": query,
+                        "total": len(section["overbought"]) + len(section["oversold"])})
     if slug in NEAR_HIGH_LOW_SLUGS or slug in ("below-180d-average", "unusual-volume", "stock-volatility"):
         section = context["sections"][0]
         query = (request.GET.get("q") or "").strip().upper()

@@ -108,7 +108,8 @@ def rsi(values, period=14):
     average_loss = sum(losses) / period
 
     if average_loss == 0:
-        result[period] = 100.0
+        # No losses: 100 if price rose, 50 (neutral) if perfectly flat.
+        result[period] = 100.0 if average_gain > 0 else 50.0
     else:
         relative_strength = average_gain / average_loss
         result[period] = 100 - (100 / (1 + relative_strength))
@@ -122,7 +123,7 @@ def rsi(values, period=14):
         average_loss = (average_loss * (period - 1) + loss) / period
 
         if average_loss == 0:
-            result[index] = 100.0
+            result[index] = 100.0 if average_gain > 0 else 50.0
         else:
             relative_strength = average_gain / average_loss
             result[index] = 100 - (100 / (1 + relative_strength))

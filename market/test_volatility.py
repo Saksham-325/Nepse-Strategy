@@ -38,7 +38,14 @@ class VolatilityTests(TestCase):
                      "Volatility Heatmap", "In Squeeze", "Expanding",
                      "ATR (14D)", "Daily Range", "Realised Vol",
                      "Percentile", "State", "Risk", "Data as of",
-                     "size positions by volatility"):
+                     "size positions by volatility",
+                     "How to read this page", "Average daily movement",
+                     "Today's high price minus today's low price",
+                     "How jumpy the stock was",
+                     "Rank of this stock's ATR%",
+                     "Squeeze", "Calm", "Normal", "Expansion", "Extreme",
+                     "Simple risk level from ATR%",
+                     "Price Rs. 500 and ATR 3%"):
             self.assertContains(response, text)
         for removed in ("AI Decision", "Key Level", "Verdict",
                         "Why / Risk", "<th>RSI</th>", "MFCO"):
@@ -46,6 +53,12 @@ class VolatilityTests(TestCase):
         # Wild stock ranks above calm stock.
         body = response.content.decode()
         self.assertLess(body.index("WILDCO"), body.index("CALMCO"))
+        # Guide explains columns in order for fresher users.
+        guide = body[body.index("How to read this page"):]
+        positions = [guide.index(t) for t in (
+            "ATR%", "Daily Range", "Realised Vol (20D)",
+            "Percentile", "State", "Risk")]
+        self.assertEqual(positions, sorted(positions))
 
     def test_volatility_search_and_sort(self):
         response = self.client.get(

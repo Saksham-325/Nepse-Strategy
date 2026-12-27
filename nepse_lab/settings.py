@@ -96,6 +96,11 @@ def database_config_from_url(url):
         options["connect_timeout"] = int(query["connect_timeout"])
     else:
         options["connect_timeout"] = 10
+    # TCP keepalives: long precompute queries over Neon otherwise sit on
+    # an idle-looking SSL connection that gets closed mid-query
+    # ("SSL connection has been closed unexpectedly").
+    options.update({"keepalives": 1, "keepalives_idle": 30,
+                    "keepalives_interval": 10, "keepalives_count": 5})
     return {
         "ENGINE": "django.db.backends.postgresql",
         "NAME": unquote(parsed.path.lstrip("/")),

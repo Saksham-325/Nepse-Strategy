@@ -1,0 +1,66 @@
+{% extends "market/base.html" %}
+{% block title %}{{ page.title }} — Coming Soon{% endblock %}
+{% block content %}
+<style>
+.cc-head{display:flex;justify-content:space-between;gap:16px;align-items:end;flex-wrap:wrap}.cc-head h1{margin:0}
+.cc-hero{background:linear-gradient(160deg,var(--panel),var(--panel2,#16233a));border:1px solid var(--border);border-radius:18px;padding:34px 28px;margin:18px 0;text-align:center}
+.cc-badge{display:inline-block;padding:5px 16px;border-radius:999px;background:#713f12;color:#fde68a;font-size:13px;font-weight:800;letter-spacing:.08em;text-transform:uppercase}
+.cc-hero h2{font-size:34px;margin:16px 0 8px}
+.cc-hero p{color:var(--muted);max-width:640px;margin:0 auto;line-height:1.6}
+.cc-cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:14px;margin:16px 0}
+.cc-card{background:linear-gradient(160deg,var(--panel),var(--panel2,#16233a));border:1px solid var(--border);border-radius:16px;padding:18px}
+.cc-card .icon{font-size:24px;font-weight:800}
+.cc-card h3{margin:8px 0 6px;font-size:16px}
+.cc-card p{color:var(--muted);font-size:14px;line-height:1.55;margin:0}
+.cc-up{color:#4ade80}.cc-down{color:#f87171}
+.cc-note{color:var(--amber,#f59e0b);font-weight:600;margin:16px 0;line-height:1.6}
+.cc-how{background:var(--panel);border:1px solid var(--border);border-radius:16px;padding:20px;margin:16px 0}
+.cc-how h2{margin:0 0 10px;font-size:18px}
+.cc-how ol{margin:0;padding-left:20px;color:var(--muted);line-height:1.8}
+</style>
+<div class="cc-head"><div><p class="muted">Premium Services</p><h1>{{ page.title }}</h1>
+<p class="muted">{{ page.description }}</p></div></div>
+
+<div class="cc-hero">
+<span class="cc-badge">Service Coming Soon</span>
+<h2>Live Circuit Tracker</h2>
+<p>Circuit Counts is a live-market service. This application currently
+updates after market close, so this section will open when live
+(delayed intraday) market data is connected. No circuit data is shown
+until then — nothing here is estimated or invented.</p>
+</div>
+
+<div class="cc-cards">
+<div class="cc-card"><div class="icon cc-up">&#9650;</div>
+<h3>Upper Circuit Stocks</h3>
+<p>Stocks locked at the upper circuit limit during live trading,
+updated through the session.</p></div>
+<div class="cc-card"><div class="icon cc-down">&#9660;</div>
+<h3>Lower Circuit Stocks</h3>
+<p>Stocks locked at the lower circuit limit — exit can become
+impossible, so these need the fastest warning.</p></div>
+<div class="cc-card"><div class="icon">#</div>
+<h3>Circuit Counts</h3>
+<p>How many times each stock has hit upper and lower circuit, so
+circuit-prone stocks are visible before you enter.</p></div>
+<div class="cc-card"><div class="icon">%</div>
+<h3>Near-Circuit Watch</h3>
+<p>Stocks trading close to their circuit limit, so you can plan
+entry, stop-loss and exit before the lock.</p></div>
+</div>
+
+<div class="cc-how">
+<h2>How it will work</h2>
+<ol>
+<li>During market hours (11:00 AM – 3:00 PM), live prices are checked
+at short intervals.</li>
+<li>Any stock reaching its upper or lower circuit limit is listed
+here immediately, with its count for the day.</li>
+<li>Repeated circuit hits are tracked over time to flag
+circuit-prone, high-risk stocks.</li>
+</ol>
+</div>
+
+<p class="cc-note">Until live data is connected, use Daily Footprint,
+Stock Volatility and Unusual Volume for after-close analysis.</p>
+{% endblock %}

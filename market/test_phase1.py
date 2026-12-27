@@ -86,12 +86,18 @@ class Phase1Tests(TestCase):
             if slug in ("market", "market-toppers", "top-gainers-losers",
                         "near-1y-low", "near-1y-high",
                         "near-alltime-low", "near-alltime-high",
-                        "below-180d-average", "unusual-volume", "stock-volatility"):
+                        "below-180d-average", "unusual-volume", "stock-volatility",
+                        "circuit-counts", "rsi-screener"):
                 # These pages have no AI Decision box by design.
                 self.assertNotContains(response, "AI Decision")
             else:
                 self.assertContains(response, "AI Decision")
-            self.assertContains(response, "Data as of")
+            if slug == "circuit-counts":
+                # Live-market service, not connected yet: coming-soon
+                # page with no data and no fake numbers.
+                self.assertContains(response, "Service Coming Soon")
+            else:
+                self.assertContains(response, "Data as of")
 
     def test_unknown_page_404_and_dashboard_menu(self):
         self.assertEqual(

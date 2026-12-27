@@ -8,10 +8,12 @@ keyed by a data fingerprint so daily_update invalidates stale results.
 """
 import math
 import statistics
+import time
 from collections import defaultdict
 from datetime import timedelta
 
 from django.core.cache import cache
+from django.db import OperationalError, connection
 from django.db.models import Case, Count, IntegerField, Max, Min, Q, Sum, When
 
 from .indicators import rsi as rsi_series
@@ -21,6 +23,35 @@ from .scanner import is_ordinary_share
 
 CACHE_TTL = 1800
 CIRCUIT_PCT = 9.5  # NEPSE daily circuit is ~10%; 9.5 catches near-circuit closes
+# Load candles/extremes in small company batches: one giant grouped query
+# over Neon held a single SSL connection for minutes and Neon/the network
+# closed it mid-load ("SSL connection has been closed unexpectedly"),
+# killing precompute_phase1 twice. Short batched queries + retry on a
+# fresh connection keep each round-trip brief. Results are unchanged:
+# batches run in ascending company-id order, same rows, same order.
+COMPANY_BATCH = 40
+
+
+def _with_retry(fn, label, attempts=3):
+    """Run a DB callable; on a dropped connection, reconnect and retry."""
+    for attempt in range(1, attempts + 1):
+        try:
+            return fn()
+        except OperationalError:
+            if attempt == attempts:
+                raise
+            print(f"  connection dropped during {label}; "
+                  f"retry {attempt}/{attempts - 1} on a fresh connection...",
+                  flush=True)
+            connection.close()
+            time.sleep(2 * attempt)
+
+
+def _save_snapshot(key, fingerprint, result):
+    _with_retry(
+        lambda: PrecomputedSnapshot.objects.update_or_create(
+            key=key, defaults={"fingerprint": fingerprint, "payload": result}),
+        f"saving snapshot {key}")
 
 
 def _price_fingerprint():
@@ -58,8 +89,7 @@ def _stored(key, fingerprint, compute, force=False):
         # change the data fingerprint, so a fingerprint match alone
         # would keep serving the stale snapshot forever.
         result = _jsonable(compute())
-        PrecomputedSnapshot.objects.update_or_create(
-            key=key, defaults={"fingerprint": fingerprint, "payload": result})
+        _save_snapshot(key, fingerprint, result)
         cache.set(cache_key, result, CACHE_TTL)
         return result
     cached = cache.get(cache_key)
@@ -70,8 +100,7 @@ def _stored(key, fingerprint, compute, force=False):
         cache.set(cache_key, row.payload, CACHE_TTL)
         return row.payload
     result = _jsonable(compute())
-    PrecomputedSnapshot.objects.update_or_create(
-        key=key, defaults={"fingerprint": fingerprint, "payload": result})
+    _save_snapshot(key, fingerprint, result)
     cache.set(cache_key, result, CACHE_TTL)
     return result
 
@@ -86,7 +115,7 @@ def _decision(verdict, action, why, risk):
 
 def load_snapshot():
     """Per-stock metrics; served from precomputed snapshot when fresh."""
-    return _stored("phase1-snapshot-v5", _price_fingerprint(),
+    return _stored("phase1-snapshot-v6", _price_fingerprint(),
                    _load_snapshot_uncached)
 
 
@@ -107,38 +136,53 @@ def _load_snapshot_uncached():
     cutoff_180 = dates[179] if len(dates) > 179 else cutoff_260
     year_ago = latest - timedelta(days=365)
 
-    # All-time + 1Y extremes via DB aggregation.
-    extremes, year_extremes = {}, {}
-    for row in DailyPrice.objects.filter(company_id__in=companies).values(
-        "company_id"
-    ).annotate(
-        at_low=Min("low"), at_high=Max("high"),
-        first_date=Min("date"), total_days=Count("id"),
-        y_low=Min("low", filter=Q(date__gte=year_ago)),
-        y_high=Max("high", filter=Q(date__gte=year_ago)),
-    ):
-        extremes[row["company_id"]] = row
-        year_extremes[row["company_id"]] = row
+    company_ids = sorted(companies)
+    batches = [company_ids[i:i + COMPANY_BATCH]
+               for i in range(0, len(company_ids), COMPANY_BATCH)]
 
-    # One grouped load of the last ~260 trading days.
+    # All-time + 1Y extremes via DB aggregation, batched by company.
+    extremes, year_extremes = {}, {}
+    for n, batch in enumerate(batches, 1):
+        rows = _with_retry(lambda batch=batch: list(
+            DailyPrice.objects.filter(company_id__in=batch).values(
+                "company_id"
+            ).annotate(
+                at_low=Min("low"), at_high=Max("high"),
+                first_date=Min("date"), total_days=Count("id"),
+                y_low=Min("low", filter=Q(date__gte=year_ago)),
+                y_high=Max("high", filter=Q(date__gte=year_ago)),
+            )), f"extremes batch {n}/{len(batches)}")
+        for row in rows:
+            extremes[row["company_id"]] = row
+            year_extremes[row["company_id"]] = row
+        print(f"  extremes {n}/{len(batches)} batches", flush=True)
+
+    # Grouped load of the last ~260 trading days, batched by company.
+    # Only the columns the metrics use; ascending company order matches
+    # the old single-query load exactly.
     grouped = defaultdict(list)
-    rows = (
-        DailyPrice.objects.filter(
-            company_id__in=companies, date__gte=cutoff_260
-        )
-        .order_by("company_id", "date")
-        .values("company_id", "date", "open", "high", "low", "close",
-                "volume", "turnover", "per_change")
-    )
-    for row in rows:
-        grouped[row["company_id"]].append({
-            "date": row["date"], "open": float(row["open"]),
-            "high": float(row["high"]), "low": float(row["low"]),
-            "close": float(row["close"]), "volume": row["volume"] or 0,
-            "turnover": float(row["turnover"] or 0),
-            "per_change": (float(row["per_change"])
-                           if row["per_change"] is not None else None),
-        })
+    for n, batch in enumerate(batches, 1):
+        rows = _with_retry(lambda batch=batch: list(
+            DailyPrice.objects.filter(
+                company_id__in=batch, date__gte=cutoff_260
+            )
+            .order_by("company_id", "date")
+            .values("company_id", "date", "open", "high", "low", "close",
+                    "volume", "turnover", "per_change")
+            .iterator(chunk_size=2000)
+        ), f"candles batch {n}/{len(batches)}")
+        for row in rows:
+            grouped[row["company_id"]].append({
+                "date": row["date"], "open": float(row["open"]),
+                "high": float(row["high"]), "low": float(row["low"]),
+                "close": float(row["close"]), "volume": row["volume"] or 0,
+                "turnover": float(row["turnover"] or 0),
+                "per_change": (float(row["per_change"])
+                               if row["per_change"] is not None else None),
+            })
+        print(f"  candles {n}/{len(batches)} batches "
+              f"({sum(len(v) for v in grouped.values()):,} rows)",
+              flush=True)
 
     stocks = []
     for cid, candles in grouped.items():
@@ -330,11 +374,15 @@ def broker_features():
 def precompute_phase1():
     """Force-refresh both snapshots (called by daily_update)."""
     cache.clear()
-    snap = _stored("phase1-snapshot-v5", _price_fingerprint(),
+    print("precompute: stock snapshot...", flush=True)
+    snap = _stored("phase1-snapshot-v6", _price_fingerprint(),
                    _load_snapshot_uncached, force=True)
+    print(f"precompute: stock snapshot saved ({len(snap['stocks'])} stocks); "
+          "broker snapshot...", flush=True)
     broker = _stored("phase1-broker", _broker_fingerprint(),
                      _broker_features_uncached, force=True)
     for w in TOP_WINDOWS:
+        print(f"precompute: broker top buy/sell {w}D...", flush=True)
         broker_top_buy_sell(w)
     return {"stocks": len(snap["stocks"]), "broker_days": broker["days"],
             "top_windows": len(TOP_WINDOWS)}
@@ -839,6 +887,32 @@ def _volatility_page(snap, broker):
                           "hit easily; size positions by volatility."}]
 
 
+def _rsi_screener_page(snap, broker):
+    """Professional two-panel RSI screener (Alex 2026-12-27): left
+    Overbought RSI>70 sorted high first, right Oversold RSI<30 sorted
+    low first. Informational - no AI Decision box, one risk line.
+    Snapshot already holds ordinary shares only with RSI(14)."""
+    overbought = [dict(s) for s in snap["stocks"]
+                  if s.get("rsi") is not None and s["rsi"] > 70]
+    oversold = [dict(s) for s in snap["stocks"]
+                if s.get("rsi") is not None and s["rsi"] < 30]
+    overbought.sort(key=lambda s: s["rsi"], reverse=True)
+    oversold.sort(key=lambda s: s["rsi"])
+    for s in overbought + oversold:
+        s["rsi_bar"] = max(0, min(100, round(s["rsi"])))
+    return [{"title": "RSI Screener", "kind": "rsi_screener",
+             "rows": overbought + oversold,
+             "overbought": overbought, "oversold": oversold,
+             "guide_line": "RSI(14) measures momentum from 0 to 100. "
+                           "Above 70 = overbought (price rose fast, "
+                           "pullback risk). Below 30 = oversold (price "
+                           "fell fast, bounce possible). RSI alone is "
+                           "not a buy or sell signal.",
+             "risk_line": "Overbought stocks can keep rising and "
+                          "oversold stocks can keep falling - confirm "
+                          "with price structure and volume before acting."}]
+
+
 def _generic_stock_page(predicate, sort_key, reverse, decision_fn):
     def builder(snap, broker):
         rows = _stock_rows(snap["stocks"], predicate, sort_key, reverse)
@@ -900,48 +974,12 @@ _page("stock-volatility", "Stock Volatility", "Premium Services",
       "ATR%, realised volatility, percentile rank and squeeze/expansion state from stored candles.",
       _volatility_page)
 _page("circuit-counts", "Circuit Counts", "Premium Services",
-      f"Upper/lower near-circuit closes (>= {CIRCUIT_PCT}%) in last ~260 trading days.",
-      _generic_stock_page(
-          lambda s: s["circuit_upper"] + s["circuit_lower"] > 0,
-          lambda s: s["circuit_upper"] + s["circuit_lower"], True,
-          lambda s: _decision(
-              "Circuit-Prone Stock",
-              "Avoid chasing; buy only planned pullback",
-              f"{s['circuit_upper']} upper + {s['circuit_lower']} lower "
-              "near-circuits in ~260 days.",
-              "Circuit stocks gap and lock; exit can become impossible.")))
+      "Live upper/lower circuit stocks and circuit counts during "
+      "market hours. Service coming soon.",
+      lambda snap, broker: [])
 _page("rsi-screener", "RSI Screener", "Premium Services",
-      "RSI(14) oversold, overbought and rising-momentum lists.",
-      lambda snap, broker: [
-          {"title": "Oversold RSI < 30", "kind": "stock", "rows": [
-              dict(s, decision=_decision(
-                  "Oversold", "Buy Watch only with reversal confirmation",
-                  f"RSI {s['rsi']:.0f}. Oversold can stay oversold in downtrend.",
-                  "Wait for green candle/volume; stop below recent low."))
-              for s in _stock_rows(
-                  snap["stocks"],
-                  lambda s: s["rsi"] is not None and s["rsi"] < 30,
-                  lambda s: s["rsi"])]},
-          {"title": "Overbought RSI > 70", "kind": "stock", "rows": [
-              dict(s, decision=_decision(
-                  "Overbought", "Avoid chasing / Profit-book Watch",
-                  f"RSI {s['rsi']:.0f}. Momentum strong but extended.",
-                  "Pullback risk high; holders trail stop-loss."))
-              for s in _stock_rows(
-                  snap["stocks"],
-                  lambda s: s["rsi"] is not None and s["rsi"] > 70,
-                  lambda s: s["rsi"], True)]},
-          {"title": "RSI Rising (momentum building)", "kind": "stock", "rows": [
-              dict(s, decision=_decision(
-                  "Momentum Building", "Buy Watch on pullback/breakout",
-                  f"RSI {s['rsi']:.0f}, up {s['rsi_trend']:.0f} points in 5 days.",
-                  "Confirm with volume and structure; RSI alone is not a signal."))
-              for s in _stock_rows(
-                  snap["stocks"],
-                  lambda s: s["rsi"] is not None and 50 <= s["rsi"] <= 70
-                  and (s["rsi_trend"] or 0) >= 8,
-                  lambda s: s["rsi_trend"], True)]},
-      ])
+      "Overbought RSI above 70 on the left, oversold RSI below 30 on the right.",
+      _rsi_screener_page)
 _page("support-resistance", "Support / Resistance Table", "Premium Services",
       "Nearest calculated support/resistance zones and distance from close.",
       _generic_stock_page(
@@ -1055,8 +1093,10 @@ def phase1_page(slug, window=1):
     # Stock pages never touch broker tables and vice versa: the old code
     # ran BOTH heavy scans on every one of the 18 pages.
     needs_broker = page["category"] == "Broker Zone"
+    # Coming-soon pages show no data; skip the snapshot scan entirely.
     snap = ({"latest_date": None, "stocks": [], "market": {}}
-            if needs_broker else load_snapshot())
+            if needs_broker or slug == "circuit-counts"
+            else load_snapshot())
     broker = (broker_features() if needs_broker else
               {"latest_date": None, "days": 0, "favorite": [],
                "top_buyers": [], "top_sellers": [], "entry": [], "exit": []})
@@ -1073,7 +1113,8 @@ def phase1_page(slug, window=1):
                                        "top-gainers-losers", "near-1y-low",
                                        "near-1y-high", "near-alltime-low",
                                        "near-alltime-high", "below-180d-average",
-                                       "unusual-volume", "stock-volatility")
+                                       "unusual-volume", "stock-volatility",
+                                       "circuit-counts", "rsi-screener")
                      else snap["market"].get("decision"))
     if slug == "broker-top-buy-sell" and broker.get("top", {}).get("decision"):
         page_decision = broker["top"]["decision"]
