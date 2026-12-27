@@ -114,9 +114,160 @@ def _decision(verdict, action, why, risk):
     return {"verdict": verdict, "action": action, "why": why, "risk": risk}
 
 
+def _percentile(values, pct):
+    if not values:
+        return None
+    ordered = sorted(values)
+    idx = min(len(ordered) - 1, max(0, round(pct / 100 * (len(ordered) - 1))))
+    return ordered[idx]
+
+
+def sideways_base(candles, volume_ratio=0):
+    """Sideways consolidation of ANY duration within the last ~1 year
+    (Alex 2026-12-27, corrected): a 3, 6 or 11 month base all show,
+    labelled/filterable by duration bucket (3-6 / 6-9 / 9-12 months).
+    Not only near-1-year bases.
+
+    The segment is searched within the last ~250 trading days and must
+    span at least ~50 trading days (about 3 months). It is found by
+    seeding the range band from the recent ~40 candles, then expanding
+    backwards until price was sustainably outside that band, so a
+    3-month base after a trend stops expanding at the trend (seeding
+    from 100 candles would swallow the trend and miss the short base).
+    Adjusted candles in; latest price is real. Returns dict or None.
+    """
+    window = candles[-250:]
+    if len(window) < 50:
+        return None
+    seed = window[-40:]
+    top_seed = _percentile([c["high"] for c in seed], 95)
+    bottom_seed = _percentile([c["low"] for c in seed], 5)
+    if not bottom_seed or _pct(top_seed - bottom_seed, bottom_seed) > 45:
+        return None
+    start = 0
+    streak = 0
+    for i in range(len(window) - 41, -1, -1):
+        close = window[i]["close"]
+        if close > top_seed * 1.02 or close < bottom_seed * 0.98:
+            streak += 1
+            if streak >= 5:
+                start = i + streak
+                break
+        else:
+            streak = 0
+    segment = window[start:]
+    duration_days = len(segment)
+    if duration_days < 50:
+        return None
+    calendar_days = (segment[-1]["date"] - segment[0]["date"]).days
+    # Bucket by trading days (~62/125/187/250 = 3/6/9/12 months) so a
+    # base is not pushed into the wrong bucket by holidays.
+    duration_bucket = ("3-6" if duration_days < 125 else
+                       "6-9" if duration_days < 185 else "9-12")
+    top = _percentile([c["high"] for c in segment], 97)
+    bottom = _percentile([c["low"] for c in segment], 3)
+    if not bottom or top <= bottom:
+        return None
+    width_pct = _pct(top - bottom, bottom)
+    if width_pct > 45:
+        return None
+    closes = [c["close"] for c in segment]
+    inside = sum(1 for c in closes if bottom * 0.98 <= c <= top * 1.02)
+    inside_pct = inside / len(closes) * 100
+    if inside_pct < 92:
+        return None
+    # Drift window adapts to short segments (20 days is most of a
+    # 50-day base); long bases keep the original 20-day averages.
+    n_avg = min(20, max(5, duration_days // 4))
+    first_avg = statistics.mean(closes[:n_avg])
+    last_avg = statistics.mean(closes[-n_avg:])
+    drift_pct = _pct(last_avg - first_avg, first_avg)
+    if abs(drift_pct) > 18:
+        return None
+    # Linear drift over the whole segment (trend filter).
+    n = len(closes)
+    mean_x = (n - 1) / 2
+    mean_y = statistics.mean(closes)
+    denom = sum((i - mean_x) ** 2 for i in range(n))
+    slope = (sum((i - mean_x) * (closes[i] - mean_y) for i in range(n))
+             / denom if denom else 0)
+    trend_pct = _pct(slope * n, mean_y)
+    if abs(trend_pct) > 25:
+        return None
+    def touches(key, level, above):
+        count, last_idx = 0, -100
+        for i, c in enumerate(segment):
+            hit = c[key] >= level if above else c[key] <= level
+            if not hit or i - last_idx < 10:
+                continue
+            window_ = segment[max(0, i - 5):i + 6]
+            extreme = (max(w[key] for w in window_) if above
+                       else min(w[key] for w in window_))
+            if c[key] == extreme:
+                count += 1
+                last_idx = i
+        return count
+    touches_top = touches("high", top * 0.98, True)
+    touches_bottom = touches("low", bottom * 1.02, False)
+    if touches_top < 2 or touches_bottom < 2:
+        return None
+    vols = [c["volume"] or 0 for c in segment]
+    # Early/recent windows adapt to short segments: comparing the first
+    # 60 days of a 65-day base with its last 30 would mostly compare
+    # the base with itself. Long bases keep first-60 vs last-30.
+    early_n = min(60, max(10, duration_days // 3))
+    recent_n = min(30, max(10, duration_days // 4))
+    early_vol = statistics.mean(vols[:early_n]) if vols else 0
+    recent_vol = statistics.mean(vols[-recent_n:]) if vols else 0
+    contraction_ratio = (recent_vol / early_vol) if early_vol else None
+    close = closes[-1]
+    position_pct = max(0.0, min(100.0, _pct(close - bottom, top - bottom)))
+    if close > top:
+        status = "Breakout"
+    elif close < bottom:
+        status = "Breakdown"
+    elif position_pct >= 85 and (volume_ratio or 0) >= 1.3:
+        status = "Breakout Watch"
+    elif position_pct <= 15 and (volume_ratio or 0) >= 1.3:
+        status = "Breakdown Watch"
+    elif position_pct >= 80:
+        status = "Near Top"
+    elif position_pct <= 20:
+        status = "Near Bottom"
+    else:
+        status = "Mid-Range"
+    # Duration score uses sqrt scaling so a clean 3-month base is not
+    # heavily punished vs a 12-month one (65d earns ~16/30, not ~8/30);
+    # longer bases still score higher.
+    score = round(max(0, min(100,
+        30 * math.sqrt(min(duration_days, 240) / 240)
+        + max(0, 45 - width_pct) / 45 * 25
+        + min(touches_top + touches_bottom, 10) / 10 * 20
+        + inside_pct / 100 * 15
+        + (10 if contraction_ratio is not None and contraction_ratio < 0.8
+           else 5 if contraction_ratio is not None and contraction_ratio < 1
+           else 0))))
+    return {
+        "range_low": round(bottom, 2), "range_high": round(top, 2),
+        "width_pct": round(width_pct, 2),
+        "duration_days": duration_days, "calendar_days": calendar_days,
+        "duration_months": round(calendar_days / 30.44, 1),
+        "duration_bucket": duration_bucket,
+        "start_date": segment[0]["date"],
+        "touches_top": touches_top, "touches_bottom": touches_bottom,
+        "inside_pct": round(inside_pct, 1),
+        "drift_pct": round(drift_pct, 2),
+        "volume_contraction_ratio": (round(contraction_ratio, 2)
+                                     if contraction_ratio is not None else None),
+        "position_pct": round(position_pct, 1),
+        "status": status, "score": score,
+        "quality": ("Strong" if score >= 70 else
+                    "Moderate" if score >= 50 else "Weak"),
+    }
+
 def load_snapshot():
     """Per-stock metrics; served from precomputed snapshot when fresh."""
-    return _stored("phase1-snapshot-v7", _price_fingerprint(),
+    return _stored("phase1-snapshot-v8", _price_fingerprint(),
                    _load_snapshot_uncached)
 
 
@@ -282,6 +433,8 @@ def _load_snapshot_uncached():
         resistance_zone = _zone("resistance_1")
         support2_zone = _zone("support_2")
         resistance2_zone = _zone("resistance_2")
+        vol_ratio_now = (volumes[-1] / avg_vol20) if avg_vol20 else 0
+        sideways = sideways_base(adj_candles, vol_ratio_now)
         stocks.append({
             "symbol": company.symbol, "name": company.name,
             "sector": company.sector or "",
@@ -324,6 +477,7 @@ def _load_snapshot_uncached():
             "resistance_zone": resistance_zone,
             "support2_zone": support2_zone,
             "resistance2_zone": resistance2_zone,
+            "sideways": sideways,
         })
         s = stocks[-1]
         s["year_low_dist_pct"] = (
@@ -428,7 +582,7 @@ def precompute_phase1():
     """Force-refresh both snapshots (called by daily_update)."""
     cache.clear()
     print("precompute: stock snapshot...", flush=True)
-    snap = _stored("phase1-snapshot-v7", _price_fingerprint(),
+    snap = _stored("phase1-snapshot-v8", _price_fingerprint(),
                    _load_snapshot_uncached, force=True)
     print(f"precompute: stock snapshot saved ({len(snap['stocks'])} stocks); "
           "broker snapshot...", flush=True)
@@ -995,6 +1149,42 @@ def _sr_page(snap, broker):
                           "invalidates it. Confirm before acting."}]
 
 
+
+def _sideways_page(snap, broker):
+    """Sideways bases of any duration within the last ~1 year
+    (3-6 / 6-9 / 9-12 months; see sideways_base). No AI Decision."""
+    rows = [dict(s) for s in snap["stocks"] if s.get("sideways")]
+    rows.sort(key=lambda s: s["sideways"]["score"], reverse=True)
+    def count(status):
+        return sum(1 for s in rows if s["sideways"]["status"] == status)
+    def count_bucket(bucket):
+        return sum(1 for s in rows
+                   if s["sideways"]["duration_bucket"] == bucket)
+    summary = {
+        "total": len(rows),
+        "dur_3_6": count_bucket("3-6"),
+        "dur_6_9": count_bucket("6-9"),
+        "dur_9_12": count_bucket("9-12"),
+        "breakout_watch": count("Breakout Watch") + count("Breakout"),
+        "near_top": count("Near Top"),
+        "near_bottom": count("Near Bottom"),
+        "breakdown_watch": count("Breakdown Watch") + count("Breakdown"),
+        "strong": sum(1 for s in rows
+                      if s["sideways"]["quality"] == "Strong"),
+        "longest": max((s["sideways"]["duration_months"] for s in rows),
+                       default=None),
+    }
+    return [{"title": "Stocks", "kind": "sideways", "rows": rows,
+             "summary": summary,
+             "guide_line": "Consolidation of any duration within the "
+                           "last 1 year is shown - a 3, 6 or 11 month "
+                           "base all appear. Use the duration cards to "
+                           "filter 3-6, 6-9 or 9-12 month bases.",
+             "risk_line": "A sideways base can break down as well as "
+                          "up - wait for a daily close outside the "
+                          "range with volume, and keep a stop below "
+                          "the range."}]
+
 def _generic_stock_page(predicate, sort_key, reverse, decision_fn):
     def builder(snap, broker):
         rows = _stock_rows(snap["stocks"], predicate, sort_key, reverse)
@@ -1067,15 +1257,10 @@ _page("support-resistance", "Support / Resistance Table", "Premium Services",
       "distance and breakout/breakdown watch.",
       _sr_page)
 _page("sideways-detector", "Sideways Stock Detector", "Premium Services",
-      "Tight 60-day bases. Sideways + accumulation + breakout volume is the setup.",
-      _generic_stock_page(
-          lambda s: s["sideways_score"] is not None and s["sideways_score"] >= 55,
-          lambda s: s["sideways_score"], True,
-          lambda s: _decision(
-              "Sideways Base", "Buy Watch — breakout above base high",
-              f"60D range Rs.{s['base_low']:.0f}–{s['base_high']:.0f} "
-              f"({s['range_60_pct']:.0f}%), score {s['sideways_score']}.",
-              "Bases can break down; stop below base low, no entry mid-base chase.")))
+      "Stocks consolidating sideways within the last 1 year - any "
+      "duration from about 3 to 12 months: range, duration, touches, "
+      "volume contraction and breakout watch.",
+      _sideways_page)
 _page("breakout-breakdown", "Breakout / Breakdown Stocks", "Premium Services",
       "Close beyond prior 60-day high/low. Volume confirms or rejects.",
       lambda snap, broker: [
@@ -1180,7 +1365,8 @@ def phase1_page(slug, window=1):
                                        "near-alltime-high", "below-180d-average",
                                        "unusual-volume", "stock-volatility",
                                        "circuit-counts", "rsi-screener",
-                                       "support-resistance")
+                                       "support-resistance",
+                                       "sideways-detector")
                      else snap["market"].get("decision"))
     if slug == "broker-top-buy-sell" and broker.get("top", {}).get("decision"):
         page_decision = broker["top"]["decision"]

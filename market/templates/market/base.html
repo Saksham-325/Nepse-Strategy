@@ -4,9 +4,26 @@
 :root{--bg:#08111f;--panel:#101c30;--panel2:#0d1728;--text:#e5eefc;--muted:#94a3b8;--green:#22c55e;--blue:#38bdf8;--amber:#f59e0b;--red:#f87171;--border:#1e3a5f}
 *{box-sizing:border-box}body{margin:0;font-family:Inter,Arial,sans-serif;background:radial-gradient(circle at top left,#12315e 0,#08111f 42%);color:var(--text)}
 a{color:#4ade80;text-decoration:none;font-weight:700}a:hover{text-decoration:underline}
-.topbar{position:sticky;top:0;z-index:10;background:rgba(8,17,31,.94);border-bottom:1px solid var(--border);backdrop-filter:blur(8px)}
-.nav{max-width:1400px;margin:auto;padding:14px 18px;display:flex;gap:18px;align-items:center;flex-wrap:wrap}.brand{font-size:22px;color:white}.brand span{color:var(--green)}
-.navlinks{display:flex;gap:14px;flex-wrap:wrap}.navlinks a{color:#cbd5e1;font-size:14px}
+.topbar{position:sticky;top:0;z-index:50;background:rgba(8,17,31,.96);border-bottom:1px solid var(--border);backdrop-filter:blur(10px);box-shadow:0 6px 24px rgba(0,0,0,.35)}
+.nav{max-width:1400px;margin:auto;padding:10px 18px;display:flex;gap:16px;align-items:center;justify-content:space-between}
+.brand{display:flex;align-items:center;gap:10px;font-size:20px;font-weight:900;color:#fff;white-space:nowrap}.brand:hover{text-decoration:none}
+.brand-mark{display:inline-flex;align-items:center;justify-content:center;width:34px;height:34px;border-radius:10px;background:linear-gradient(135deg,#22c55e,#15803d);color:#04150a;font-size:18px;font-weight:900}
+.brand span{color:var(--green)}
+.nav-toggle{display:none;background:var(--panel);border:1px solid var(--border);color:var(--text);border-radius:10px;padding:8px 12px;font-size:18px;cursor:pointer;line-height:1}
+.navlinks{display:flex;gap:2px;align-items:center;flex-wrap:wrap;justify-content:flex-end}
+.navlinks a{color:#cbd5e1;font-size:13.5px;font-weight:600;padding:7px 9px;border-radius:999px;white-space:nowrap}
+.navlinks a:hover{background:#16283f;color:#fff;text-decoration:none}
+.navlinks a.active{background:#14532d;color:#bbf7d0}
+.nav-group-label{display:none}
+@media(max-width:1150px){
+ .nav-toggle{display:block}
+ .navlinks{display:none;position:absolute;top:100%;left:0;right:0;flex-direction:column;align-items:stretch;gap:2px;background:#0b1626;border-bottom:1px solid var(--border);padding:12px 16px 16px;max-height:calc(100vh - 60px);overflow-y:auto;box-shadow:0 18px 36px rgba(0,0,0,.45)}
+ .navlinks.open{display:flex}
+ .navlinks a{padding:10px 12px;border-radius:10px;font-size:15px}
+ .nav-group-label{display:block;color:var(--muted);font-size:11px;font-weight:800;letter-spacing:.12em;text-transform:uppercase;margin:12px 4px 4px}
+ .nav-group-label:first-child{margin-top:0}
+}
+@media(max-width:420px){.brand{font-size:17px}.brand-mark{width:30px;height:30px}}
 .container{max-width:1400px;margin:auto;padding:28px 18px 56px}.muted{color:var(--muted)}.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:16px}
 .card{background:linear-gradient(160deg,var(--panel),var(--panel2));border:1px solid var(--border);border-radius:18px;padding:20px;box-shadow:0 12px 30px rgba(0,0,0,.25)}
 .card h3{margin:0 0 8px}
@@ -20,8 +37,39 @@ table{width:100%;border-collapse:collapse;background:var(--panel2);border-radius
 .hero{padding:28px;border-radius:24px;background:linear-gradient(135deg,#0f2b52,#071426);border:1px solid var(--border);margin-bottom:22px}.hero h1{font-size:40px;margin:0 0 8px}
 @media(max-width:700px){.hero h1{font-size:30px}.hide-mobile{display:none}}
 </style>{% block extra_head %}{% endblock %}</head><body>
-<header class="topbar"><nav class="nav"><a class="brand" href="{% url 'dashboard' %}">NEPSE <span>Intelligence Pro</span></a>
-<div class="navlinks"><a href="{% url 'dashboard' %}">Dashboard</a><a href="{% url 'phase1_page' 'market' %}">Market</a><a href="{% url 'phase1_page' 'near-1y-low' %}">Premium Services</a><a href="{% url 'scanner' %}">Scanner</a><a href="{% url 'charts_home' %}">Charts</a><a href="{% url 'daily_candle_footprint' %}">Daily Footprint</a><a href="{% url 'broker_zone' %}">Broker Zone</a><a href="{% url 'fake_flow' %}">Fake-Flow</a><a href="{% url 'ipo_strategy' %}">IPO Strategy</a><a href="{% url 'breakout_scanner' %}">Breakout</a><a href="{% url 'future_boom' %}">Future Boom</a><a href="{% url 'ai_signals' %}">AI Signals</a><a href="{% url 'events' %}">News & Events</a><a href="{% url 'case_studies' %}">Case Studies</a><a href="{% url 'predictions' %}">Predictions</a><a href="{% url 'portfolio' %}">Portfolio WACC</a><a href="{% url 'home' %}">All Stocks</a></div></nav></header>
+<header class="topbar"><nav class="nav" aria-label="Main">
+<a class="brand" href="{% url 'dashboard' %}"><span class="brand-mark">N</span>NEPSE&nbsp;<span>Intelligence Pro</span></a>
+<button class="nav-toggle" id="navToggle" aria-label="Open menu" aria-expanded="false" aria-controls="navLinks">&#9776;</button>
+<div class="navlinks" id="navLinks">
+<span class="nav-group-label">Market</span>
+<a href="{% url 'dashboard' %}" class="{% if request.resolver_match.url_name == 'dashboard' %}active{% endif %}">Dashboard</a>
+<a href="{% url 'phase1_page' 'market' %}" class="{% if request.resolver_match.url_name == 'phase1_page' %}active{% endif %}">Market</a>
+<a href="{% url 'phase1_page' 'near-1y-low' %}" class="{% if request.resolver_match.url_name == 'phase1_page' %}active{% endif %}">Premium Services</a>
+<a href="{% url 'home' %}" class="{% if request.resolver_match.url_name == 'home' %}active{% endif %}">All Stocks</a>
+<span class="nav-group-label">Tools</span>
+<a href="{% url 'scanner' %}" class="{% if request.resolver_match.url_name == 'scanner' %}active{% endif %}">Scanner</a>
+<a href="{% url 'charts_home' %}" class="{% if request.resolver_match.url_name == 'charts_home' %}active{% endif %}">Charts</a>
+<a href="{% url 'daily_candle_footprint' %}" class="{% if request.resolver_match.url_name == 'daily_candle_footprint' %}active{% endif %}">Daily Footprint</a>
+<a href="{% url 'broker_zone' %}" class="{% if request.resolver_match.url_name == 'broker_zone' %}active{% endif %}">Broker Zone</a>
+<a href="{% url 'fake_flow' %}" class="{% if request.resolver_match.url_name == 'fake_flow' %}active{% endif %}">Fake-Flow</a>
+<span class="nav-group-label">Strategy</span>
+<a href="{% url 'ipo_strategy' %}" class="{% if request.resolver_match.url_name == 'ipo_strategy' %}active{% endif %}">IPO Strategy</a>
+<a href="{% url 'breakout_scanner' %}" class="{% if request.resolver_match.url_name == 'breakout_scanner' %}active{% endif %}">Breakout</a>
+<a href="{% url 'future_boom' %}" class="{% if request.resolver_match.url_name == 'future_boom' %}active{% endif %}">Future Boom</a>
+<a href="{% url 'ai_signals' %}" class="{% if request.resolver_match.url_name == 'ai_signals' %}active{% endif %}">AI Signals</a>
+<a href="{% url 'predictions' %}" class="{% if request.resolver_match.url_name == 'predictions' %}active{% endif %}">Predictions</a>
+<span class="nav-group-label">More</span>
+<a href="{% url 'events' %}" class="{% if request.resolver_match.url_name == 'events' %}active{% endif %}">News &amp; Events</a>
+<a href="{% url 'case_studies' %}" class="{% if request.resolver_match.url_name == 'case_studies' %}active{% endif %}">Case Studies</a>
+<a href="{% url 'portfolio' %}" class="{% if request.resolver_match.url_name == 'portfolio' %}active{% endif %}">Portfolio WACC</a>
+</div></nav></header>
+<script>
+(function(){var b=document.getElementById('navToggle'),m=document.getElementById('navLinks');
+if(!b||!m)return;
+b.addEventListener('click',function(){var open=m.classList.toggle('open');b.setAttribute('aria-expanded',open);b.setAttribute('aria-label',open?'Close menu':'Open menu');b.innerHTML=open?'&times;':'&#9776;';});
+m.addEventListener('click',function(e){if(e.target.tagName==='A'){m.classList.remove('open');b.setAttribute('aria-expanded','false');b.innerHTML='&#9776;';}});
+})();
+</script>
 <main class="container">{% block content %}{% endblock %}</main>
 <footer class="container muted">After-close analysis only. No profit is guaranteed. Backtest + paper trade before real money.</footer>
 </body></html>

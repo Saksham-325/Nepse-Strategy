@@ -792,6 +792,8 @@ def phase1_page(request, slug):
                 if slug == "rsi-screener"
                 else "market/support_resistance.html"
                 if slug == "support-resistance"
+                else "market/sideways.html"
+                if slug == "sideways-detector"
                 else "market/phase1_page.html")
     if slug == "rsi-screener":
         section = context["sections"][0]
@@ -804,7 +806,7 @@ def phase1_page(request, slug):
         section["oversold"] = [r for r in section["oversold"] if _match(r)]
         context.update({"section": section, "query": query,
                         "total": len(section["overbought"]) + len(section["oversold"])})
-    if slug in NEAR_HIGH_LOW_SLUGS or slug in ("below-180d-average", "unusual-volume", "stock-volatility", "support-resistance"):
+    if slug in NEAR_HIGH_LOW_SLUGS or slug in ("below-180d-average", "unusual-volume", "stock-volatility", "support-resistance", "sideways-detector"):
         section = context["sections"][0]
         query = (request.GET.get("q") or "").strip().upper()
         rows = section["rows"]
@@ -826,10 +828,28 @@ def phase1_page(request, slug):
                 rows = [r for r in rows if sr_filters[sr_filter](r)]
             else:
                 sr_filter = ""
+        sw_filter = ""
+        if slug == "sideways-detector":
+            sw_filter = request.GET.get("sw_filter") or ""
+            sw_filters = {
+                "dur-3-6": lambda r: r["sideways"]["duration_bucket"] == "3-6",
+                "dur-6-9": lambda r: r["sideways"]["duration_bucket"] == "6-9",
+                "dur-9-12": lambda r: r["sideways"]["duration_bucket"] == "9-12",
+                "breakout-watch": lambda r: r["sideways"]["status"] in ("Breakout Watch", "Breakout"),
+                "near-top": lambda r: r["sideways"]["status"] == "Near Top",
+                "near-bottom": lambda r: r["sideways"]["status"] == "Near Bottom",
+                "breakdown-watch": lambda r: r["sideways"]["status"] in ("Breakdown Watch", "Breakdown"),
+                "strong": lambda r: r["sideways"]["quality"] == "Strong",
+            }
+            if sw_filter in sw_filters:
+                rows = [r for r in rows if sw_filters[sw_filter](r)]
+            else:
+                sw_filter = ""
         sort = request.GET.get("sort") or (
             "ratio" if slug == "unusual-volume"
             else "atr" if slug == "stock-volatility"
-            else "nearest" if slug == "support-resistance" else "distance")
+            else "nearest" if slug == "support-resistance"
+            else "sw_score" if slug == "sideways-detector" else "distance")
         sort_keys = {
             "ratio": lambda r: r.get("volume_ratio") or 0,
             "distance": lambda r: r.get("dist_pct", r.get("ma180_dist_pct") or 0),
@@ -845,17 +865,21 @@ def phase1_page(request, slug):
             "nearest": lambda r: r.get("sr_nearest_dist_pct") if r.get("sr_nearest_dist_pct") is not None else 999,
             "support_dist": lambda r: r.get("support_edge_dist_pct") if r.get("support_edge_dist_pct") is not None else 999,
             "resistance_dist": lambda r: r.get("resistance_edge_dist_pct") if r.get("resistance_edge_dist_pct") is not None else 999,
+            "sw_score": lambda r: (r.get("sideways") or {}).get("score") or 0,
+            "duration": lambda r: (r.get("sideways") or {}).get("duration_days") or 0,
+            "width": lambda r: (r.get("sideways") or {}).get("width_pct") or 999,
+            "position": lambda r: (r.get("sideways") or {}).get("position_pct") or 0,
             "strength": lambda r: max((r.get("support_zone") or {}).get("score") or 0,
                                       (r.get("resistance_zone") or {}).get("score") or 0),
         }
         if sort not in sort_keys:
-            sort = ("ratio" if slug == "unusual-volume" else "atr" if slug == "stock-volatility" else "nearest" if slug == "support-resistance" else "distance")
+            sort = ("ratio" if slug == "unusual-volume" else "atr" if slug == "stock-volatility" else "nearest" if slug == "support-resistance" else "sw_score" if slug == "sideways-detector" else "distance")
         rows = sorted(rows, key=sort_keys[sort],
-                      reverse=sort in ("change", "volume", "opposite", "ratio", "atr", "realized", "range", "percentile", "expansion", "strength"))
+                      reverse=sort in ("change", "volume", "opposite", "ratio", "atr", "realized", "range", "percentile", "expansion", "strength", "sw_score", "duration", "position"))
         page = Paginator(rows, 50).get_page(request.GET.get("page"))
         context.update({"section": section, "page_obj": page,
                         "query": query, "sort": sort, "total": len(rows),
-                        "sr_filter": sr_filter})
+                        "sr_filter": sr_filter, "sw_filter": sw_filter})
     return render(request, template, context)
 
 

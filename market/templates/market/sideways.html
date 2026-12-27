@@ -1,0 +1,96 @@
+{% extends "market/base.html" %}{% load humanize %}
+{% block title %}{{ page.title }}{% endblock %}
+{% block content %}
+<style>
+.sw-head{display:flex;justify-content:space-between;gap:16px;align-items:end;flex-wrap:wrap}.sw-head h1{margin:0}
+.risk-line{color:var(--orange,#f59e0b);font-weight:600;margin:10px 0 14px}
+.guide-line{color:var(--muted,#94a3b8);margin:8px 0 0}
+.controls{display:flex;gap:10px;flex-wrap:wrap;margin:14px 0;align-items:center;max-width:100%}
+.controls input,.controls select,.controls button{padding:10px 12px;border-radius:10px;border:1px solid var(--border);background:var(--panel);color:var(--text);box-sizing:border-box;max-width:100%}
+.controls input{flex:1 1 220px;min-width:0}.controls select{flex:0 1 220px;min-width:0}.controls button{flex:0 0 auto}
+.sw-cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(160px,100%),1fr));gap:12px;margin:14px 0;max-width:100%}
+.sw-card{display:block;text-decoration:none;color:inherit;border:1px solid var(--border);border-radius:14px;padding:14px;background:var(--panel);box-sizing:border-box;min-width:0;overflow-wrap:break-word;cursor:pointer;transition:border-color .15s,transform .15s}
+.sw-card:hover{border-color:#38bdf8;transform:translateY(-1px)}
+.sw-card.active{border-color:#38bdf8;outline:2px solid rgba(56,189,248,.55);background:rgba(56,189,248,.10)}
+.sw-card .label{color:var(--muted,#94a3b8);font-size:.8rem;text-transform:uppercase;letter-spacing:.04em}
+.sw-card .value{font-size:1.7rem;font-weight:800;margin:4px 0}
+.sw-card .sub{color:var(--muted,#94a3b8);font-size:.85rem}
+td.num,th.num{text-align:right}
+.zone{font-weight:700;white-space:nowrap}.zone-sub{color:var(--muted,#94a3b8);font-size:.8rem;white-space:nowrap}
+.pos{min-width:96px}.bar{height:6px;border-radius:3px;background:rgba(148,163,184,.25);margin-top:5px;overflow:hidden}
+.fill{height:100%;border-radius:3px;background:linear-gradient(90deg,#38bdf8,#34d399)}
+.badge-status{display:inline-block;padding:3px 9px;border-radius:999px;font-size:.78rem;font-weight:700;white-space:nowrap}
+.st-breakout-watch,.st-breakout{background:rgba(245,158,11,.2);color:#fbbf24}
+.st-breakdown-watch,.st-breakdown{background:rgba(239,68,68,.25);color:#fca5a5}
+.st-near-top{background:rgba(16,185,129,.18);color:#34d399}
+.st-near-bottom{background:rgba(56,189,248,.18);color:#7dd3fc}
+.st-mid-range{background:rgba(148,163,184,.18);color:#cbd5e1}
+.method{color:var(--muted,#94a3b8);font-size:.85rem;line-height:1.55;margin-top:14px}
+@media (max-width:900px){.sw-cards{grid-template-columns:repeat(3,1fr)}}
+@media (max-width:640px){.sw-cards{grid-template-columns:repeat(2,1fr);gap:10px}.sw-card{padding:12px}.sw-card .value{font-size:1.35rem}.sw-card .label{font-size:.72rem}.sw-card .sub{font-size:.78rem}.controls{flex-direction:column;align-items:stretch}.controls input,.controls select,.controls button{width:100%;flex:1 1 auto}}
+@media (max-width:360px){.sw-cards{grid-template-columns:1fr}}
+</style>
+<div class="sw-head"><div><p class="muted">Premium Services</p><h1>{{ page.title }}</h1>
+<p class="muted">{{ page.description }}</p></div>
+<p class="muted">Data as of: <strong>{{ latest_date|default:"no data" }}</strong> · {{ total }} stocks</p></div>
+<p class="guide-line">{{ section.guide_line }}</p>
+<p class="risk-line">{{ section.risk_line }}</p>
+<div class="sw-cards">
+<a class="sw-card{% if not sw_filter %} active{% endif %}" href="?q={{ query|urlencode }}&sort={{ sort }}"><div class="label">All Bases</div><div class="value">{{ section.summary.total }}</div><div class="sub">any duration, last 1 year</div></a>
+<a class="sw-card{% if sw_filter == 'dur-3-6' %} active{% endif %}" href="?{% if sw_filter != 'dur-3-6' %}sw_filter=dur-3-6&{% endif %}q={{ query|urlencode }}&sort={{ sort }}"><div class="label">3-6 Months</div><div class="value">{{ section.summary.dur_3_6 }}</div><div class="sub">short consolidation</div></a>
+<a class="sw-card{% if sw_filter == 'dur-6-9' %} active{% endif %}" href="?{% if sw_filter != 'dur-6-9' %}sw_filter=dur-6-9&{% endif %}q={{ query|urlencode }}&sort={{ sort }}"><div class="label">6-9 Months</div><div class="value">{{ section.summary.dur_6_9 }}</div><div class="sub">medium consolidation</div></a>
+<a class="sw-card{% if sw_filter == 'dur-9-12' %} active{% endif %}" href="?{% if sw_filter != 'dur-9-12' %}sw_filter=dur-9-12&{% endif %}q={{ query|urlencode }}&sort={{ sort }}"><div class="label">9-12 Months</div><div class="value">{{ section.summary.dur_9_12 }}</div><div class="sub">long consolidation</div></a>
+<a class="sw-card{% if sw_filter == 'breakout-watch' %} active{% endif %}" href="?{% if sw_filter != 'breakout-watch' %}sw_filter=breakout-watch&{% endif %}q={{ query|urlencode }}&sort={{ sort }}"><div class="label">Breakout Watch</div><div class="value">{{ section.summary.breakout_watch }}</div><div class="sub">near range top + volume</div></a>
+<a class="sw-card{% if sw_filter == 'near-top' %} active{% endif %}" href="?{% if sw_filter != 'near-top' %}sw_filter=near-top&{% endif %}q={{ query|urlencode }}&sort={{ sort }}"><div class="label">Near Top</div><div class="value">{{ section.summary.near_top }}</div><div class="sub">upper part of range</div></a>
+<a class="sw-card{% if sw_filter == 'near-bottom' %} active{% endif %}" href="?{% if sw_filter != 'near-bottom' %}sw_filter=near-bottom&{% endif %}q={{ query|urlencode }}&sort={{ sort }}"><div class="label">Near Bottom</div><div class="value">{{ section.summary.near_bottom }}</div><div class="sub">lower part of range</div></a>
+<a class="sw-card{% if sw_filter == 'breakdown-watch' %} active{% endif %}" href="?{% if sw_filter != 'breakdown-watch' %}sw_filter=breakdown-watch&{% endif %}q={{ query|urlencode }}&sort={{ sort }}"><div class="label">Breakdown Watch</div><div class="value">{{ section.summary.breakdown_watch }}</div><div class="sub">near range bottom + volume</div></a>
+<a class="sw-card{% if sw_filter == 'strong' %} active{% endif %}" href="?{% if sw_filter != 'strong' %}sw_filter=strong&{% endif %}q={{ query|urlencode }}&sort={{ sort }}"><div class="label">Strong Bases</div><div class="value">{{ section.summary.strong }}</div><div class="sub">quality score 70+</div></a>
+</div>
+
+<form class="controls" method="get">
+{% if sw_filter %}<input type="hidden" name="sw_filter" value="{{ sw_filter }}">{% endif %}
+<input type="search" name="q" value="{{ query }}" placeholder="Search symbol or company">
+<select name="sort">
+<option value="sw_score" {% if sort == "sw_score" %}selected{% endif %}>Best quality score</option>
+<option value="duration" {% if sort == "duration" %}selected{% endif %}>Longest duration</option>
+<option value="width" {% if sort == "width" %}selected{% endif %}>Tightest range</option>
+<option value="position" {% if sort == "position" %}selected{% endif %}>Closest to range top</option>
+<option value="change" {% if sort == "change" %}selected{% endif %}>Change %</option>
+<option value="volume" {% if sort == "volume" %}selected{% endif %}>Volume</option>
+<option value="symbol" {% if sort == "symbol" %}selected{% endif %}>Symbol A–Z</option>
+</select>
+<button type="submit">Search</button>
+{% if sw_filter %}<a href="?q={{ query|urlencode }}&sort={{ sort }}">Clear filter</a>{% endif %}{% if query %}<a href="{% url 'phase1_page' 'sideways-detector' %}{% if sw_filter %}?sw_filter={{ sw_filter }}{% endif %}">Clear search</a>{% endif %}
+</form>
+
+<div style="overflow-x:auto"><table>
+<tr><th>Stock</th><th class="num">Price</th><th class="num">Change</th>
+<th class="num">Range (Bottom–Top)</th><th class="num">Width</th><th class="num">Duration</th>
+<th class="num">Touches Top/Bottom</th><th class="num">Volume Contraction</th>
+<th class="num">Position in Range</th><th class="num">Quality</th><th>Status</th></tr>
+{% for s in page_obj %}
+<tr>
+<td><a href="{% url 'stock_detail' s.symbol %}">{{ s.symbol }}</a><div class="muted">{{ s.name }}</div></td>
+<td class="num">Rs. {{ s.close|floatformat:1 }}</td>
+<td class="num {% if s.change_pct > 0 %}valid{% elif s.change_pct < 0 %}invalid{% endif %}">{% if s.change_pct is not None %}{{ s.change_pct|floatformat:2 }}%{% else %}—{% endif %}</td>
+<td class="num"><span class="zone">Rs. {{ s.sideways.range_low|floatformat:1 }}–{{ s.sideways.range_high|floatformat:1 }}</span>
+<div class="zone-sub">since {{ s.sideways.start_date }}</div></td>
+<td class="num">{{ s.sideways.width_pct|floatformat:1 }}%</td>
+<td class="num">{{ s.sideways.duration_months|floatformat:1 }} mo<div class="zone-sub">{{ s.sideways.duration_bucket }} months · {{ s.sideways.duration_days }} trading days</div></td>
+<td class="num">{{ s.sideways.touches_top }} / {{ s.sideways.touches_bottom }}</td>
+<td class="num">{% if s.sideways.volume_contraction_ratio is not None %}{{ s.sideways.volume_contraction_ratio|floatformat:2 }}x<div class="zone-sub">recent vs early volume</div>{% else %}—{% endif %}</td>
+<td class="num pos">{{ s.sideways.position_pct|floatformat:0 }}%
+<div class="bar"><div class="fill" style="width:{{ s.sideways.position_pct|floatformat:0 }}%"></div></div></td>
+<td class="num">{{ s.sideways.quality }} · {{ s.sideways.score }}</td>
+<td><span class="badge-status st-{{ s.sideways.status|slugify }}">{{ s.sideways.status }}</span></td>
+</tr>
+{% empty %}<tr><td colspan="11">No sideways stocks{% if sw_filter %} in this filter{% endif %}{% if query %} matching “{{ query }}”{% endif %}. Bases of any duration (about 3-12 months) within the last 1 year are shown here.</td></tr>{% endfor %}
+</table></div>
+
+<p class="muted">
+{% if page_obj.has_previous %}<a href="?page={{ page_obj.previous_page_number }}&q={{ query|urlencode }}&sort={{ sort }}{% if sw_filter %}&sw_filter={{ sw_filter }}{% endif %}">← Previous</a>{% endif %}
+Page {{ page_obj.number }} of {{ page_obj.paginator.num_pages }}
+{% if page_obj.has_next %}<a href="?page={{ page_obj.next_page_number }}&q={{ query|urlencode }}&sort={{ sort }}{% if sw_filter %}&sw_filter={{ sw_filter }}{% endif %}">Next →</a>{% endif %}
+</p>
+<p class="method">Method: bonus/right-adjusted candles. The sideways segment is searched within the last ~250 trading days (about 1 year) and must span at least ~50 trading days (about 3 months) - a 3, 6 or 11 month consolidation all qualify, labelled 3-6, 6-9 or 9-12 months. Range top/bottom are the segment's 97th/3rd percentile high/low, width must be within 45%, at least 92% of closes inside the range, low drift, and at least 2 touches of each side. Volume contraction compares recent volume with the early part of the base (windows adapt to short bases; below 1.0x = volume drying up). Latest price is the real traded price. No stock is shown without a qualifying base - nothing is invented.</p>
+{% endblock %}
