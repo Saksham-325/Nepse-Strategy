@@ -60,7 +60,6 @@ table{width:100%;border-collapse:collapse;background:var(--panel2);border-radius
 <a href="{% url 'charts_home' %}" class="{% if request.resolver_match.url_name == 'charts_home' %}active{% endif %}">Charts</a>
 <a href="{% url 'daily_candle_footprint' %}" class="{% if request.resolver_match.url_name == 'daily_candle_footprint' %}active{% endif %}">Daily Footprint</a>
 <a href="{% url 'broker_zone' %}" class="{% if request.resolver_match.url_name == 'broker_zone' %}active{% endif %}">Broker Zone</a>
-<a href="{% url 'fake_flow' %}" class="{% if request.resolver_match.url_name == 'fake_flow' %}active{% endif %}">Fake-Flow</a>
 <span class="nav-group-label">Strategy</span>
 <a href="{% url 'ipo_strategy' %}" class="{% if request.resolver_match.url_name == 'ipo_strategy' %}active{% endif %}">IPO Strategy</a>
 <a href="{% url 'breakout_scanner' %}" class="{% if request.resolver_match.url_name == 'breakout_scanner' %}active{% endif %}">Breakout</a>

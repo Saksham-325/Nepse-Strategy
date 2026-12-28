@@ -1,15 +1,29 @@
-{% extends "market/base.html" %}{% block title %}BO-to-BO Transfer Check{% endblock %}{% block content %}
-<h1>🔁 BO-to-BO Transfer Check</h1>
-<p class="muted">Rule from the reel you sent: if a broker's holding jumps by a very large quantity in a few days, but live-market buying shows only small quantity, it may be an off-market BO-to-BO transfer — not live-market accumulation.</p>
-<div class="card"><h3>Formula</h3><p><strong>Holding increase − live-market net buying = unexplained quantity</strong></p>
-<p class="muted">If unexplained quantity is very large, label: <span class="warn">“Possible off-market transfer — verify”</span>. Never “smart-money accumulation” and never proven manipulation.</p></div>
-<div class="card"><h3>Status</h3>{% if holding_data_available %}<span class="badge">Holding data available</span>{% else %}<span class="badge planned">Needs holding-change data</span>
-<p class="warn">NEPSE floorsheet summaries show live-market broker flow only. They do not show broker holding snapshots, so this check cannot flag transfers yet.</p>
-<p class="muted">Next step: find and verify a broker-holding snapshot/change source, store daily snapshots, then compare holding change against live-market net flow below.</p>{% endif %}</div>
-<h2>Live-Market Side Available Today — {{ latest_date|default:"no broker summary data" }}</h2>
-<p class="muted">Largest latest-day net-buyer concentration from stored summaries. This is only one side of the formula; without holding change, no transfer conclusion is made.</p>
-<table><tr><th>Symbol</th><th>Top Net Buyer</th><th>Live Net Buying</th><th>Share of Buying</th><th>Top Net Seller</th></tr>
-{% for r in concentration %}<tr><td><a href="{% url 'stock_detail' r.company.symbol %}">{{ r.company.symbol }}</a></td><td>{{ r.top_buyer_code }} {{ r.top_buyer_name }}</td><td class="valid">+{{ r.top_buyer_net }}</td><td>{{ r.top_buyer_share|floatformat:1 }}%</td><td>{{ r.top_seller_code }} {{ r.top_seller_name }} <span class="invalid">{{ r.top_seller_net }}</span></td></tr>
-{% empty %}<tr><td colspan="5">No broker summary data yet. Run daily update after market close first.</td></tr>{% endfor %}</table>
-<p><a href="{% url 'fake_flow' %}">← Fake-Flow Filter</a> · <a href="{% url 'broker_zone' %}">Broker Zone →</a></p>
-{% endblock %}
+{% extends "market/base.html" %}{% load humanize %}
+{% block title %}BO-to-BO Transfer Check{% endblock %}{% block content %}
+{% include "market/_broker_section_style.html" %}
+<div class="bs-head"><div><p class="muted">Broker Zone</p><h1>BO-to-BO Transfer Check</h1>
+<p class="muted">Can we prove off-market BO-to-BO transfers? Not yet — here is the honest check.</p></div>
+<p class="muted">Data as of: <strong>{{ latest_date|default:"no data" }}</strong> · {{ days_available }} trading days</p></div>
+<p class="guide-line">A real BO-to-BO check needs broker holding-change data: holding increase minus live-market net buying. This app does not have holding snapshots, so no transfer is claimed here. Below is only live-market concentration to verify manually — a big buyer share alone is NOT proof of a transfer.</p>
+<p class="risk-line">Broker flow is all clients through a firm — not a holding and not one person. Confirm trend, support/resistance and volume before acting.</p>
+<div class="pills"><span class="muted">Window:</span>
+{% for w in windows %}<a class="pill{% if w == window %} active{% endif %}" href="?window={{ w }}{% if filter %}&filter={{ filter }}{% endif %}&q={{ query|urlencode }}&sort={{ sort }}">{{ w }}D</a>{% endfor %}</div>
+<div class="bs-cards"><a class="bs-card{% if not filter %} active{% endif %}" href="?window={{ window }}&q={{ query|urlencode }}&sort={{ sort }}"><div class="label">Concentrated Stocks</div><div class="value">{{ counts.bo_proxy }}</div><div class="sub">top buyer/seller ≥10%</div></a><a class="bs-card{% if filter == 'both-sides' %} active{% endif %}" href="?window={{ window }}{% if filter != 'both-sides' %}&filter=both-sides{% endif %}&q={{ query|urlencode }}&sort={{ sort }}"><div class="label">Same Broker Both Sides</div><div class="value">{{ counts.bo_both_sides }}</div><div class="sub">buy and sell each ≥10%</div></a></div>
+<form class="controls" method="get"><input type="hidden" name="window" value="{{ window }}">
+{% if filter %}<input type="hidden" name="filter" value="{{ filter }}">{% endif %}
+<input type="search" name="q" value="{{ query }}" placeholder="Search symbol, company or broker">
+<select name="sort"><option value="score" {% if sort == "score" %}selected{% endif %}>Most concentrated</option><option value="volume" {% if sort == "volume" %}selected{% endif %}>Largest volume</option><option value="symbol" {% if sort == "symbol" %}selected{% endif %}>Symbol A–Z</option></select><button type="submit">Search</button>
+{% if filter %}<a href="?window={{ window }}&q={{ query|urlencode }}&sort={{ sort }}">Clear filter</a>{% endif %}</form>
+<p class="muted">Showing {{ showing_from }}–{{ showing_to }} of {{ filtered_total }} in this filter</p>
+<div class="card"><h3>Status: Service Coming Soon for the holding check</h3><p class="muted">When a verified broker-holding snapshot source is connected, this page will compare holding change against live net flow. Until then, treat every row below as “verify”, never as a proven transfer or smart-money signal.</p></div>
+<div style="overflow-x:auto"><table><tr><th>#</th><th>Stock</th><th>Verdict</th><th>Top Net Buyer</th><th>Top Net Seller</th><th class="num">Price</th></tr>
+{% for r in page_obj %}<tr><td>{{ forloop.counter0|add:showing_from }}</td>
+<td><a href="{% url 'stock_detail' r.symbol %}">{{ r.symbol }}</a><div class="sub">{{ r.name }}</div>{% if r.coverage_incomplete %}<div class="sub">⚠ coverage {{ r.coverage|floatformat:1 }}% — incomplete</div>{% endif %}</td>
+<td><span class="badge b-warn">{{ r.label }}</span>{% if r.both_sides_brokers %}<div class="sub">Same broker both sides: {{ r.both_sides_brokers|join:", " }}</div>{% endif %}</td>
+<td>{{ r.top_buyer.broker }} {{ r.top_buyer.broker_name }}<div class="sub">+{{ r.top_buyer.net|intcomma }} · {{ r.top_buyer.share|floatformat:1 }}% of official volume</div></td>
+<td>{{ r.top_seller.broker }} {{ r.top_seller.broker_name }}<div class="sub">{{ r.top_seller.net|intcomma }} · {{ r.top_seller.share|floatformat:1 }}% of official volume</div></td>
+<td class="num">Rs. {{ r.close|floatformat:1 }}<div class="sub">{% if r.price_return is not None %}{{ r.price_return|floatformat:2 }}% in window{% endif %}</div></td></tr>
+{% empty %}<tr><td colspan="6">No concentrated stocks in this window/filter.</td></tr>{% endfor %}</table></div><p class="muted">{% if page_obj.has_previous %}<a href="?window={{ window }}{% if filter %}&filter={{ filter }}{% endif %}&q={{ query|urlencode }}&sort={{ sort }}&page={{ page_obj.previous_page_number }}">← Previous</a>{% endif %}
+Page {{ page_obj.number }} of {{ page_obj.paginator.num_pages }}
+{% if page_obj.has_next %}<a href="?window={{ window }}{% if filter %}&filter={{ filter }}{% endif %}&q={{ query|urlencode }}&sort={{ sort }}&page={{ page_obj.next_page_number }}">Next →</a>{% endif %}</p>
+<p class="method">Method: net is always recomputed as buy − sell (stored net is never trusted). Shares use official DailyPrice volume; a coverage warning appears when broker summaries do not match official volume. Price return compounds official per_change, so bonuses do not create fake falls. Ordinary shares only.</p>{% endblock %}

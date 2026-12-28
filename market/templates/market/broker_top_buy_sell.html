@@ -15,6 +15,8 @@
 @media(max-width:520px){.broker-nums{grid-template-columns:1fr 1fr}}
 </style>
 <h1>Broker Top Buy / Sell</h1>
+<p class="muted">Left: brokers whose clients bought the most. Right: brokers whose clients sold the most. Net Buy / Net Sell = buy − sell (recomputed, never stored). A broker can appear on both sides — that is normal two-way client flow, not an error.</p>
+<form method="get" style="display:flex;gap:10px;flex-wrap:wrap;margin:12px 0"><input type="hidden" name="window" value="{{ top.window }}"><input type="search" name="q" value="{{ query }}" placeholder="Search broker code or name" style="flex:1 1 220px;padding:10px 12px;border-radius:10px"><button type="submit">Search</button></form>
 <p class="muted">Data as of: <strong>{{ top.latest_date|default:"no data" }}</strong></p>
 <nav class="window-nav" aria-label="Trading day window">
 {% for w in windows %}<a class="badge{% if w.active %} active{% endif %}" href="?window={{ w.days }}">{{ w.days }}D</a>{% endfor %}

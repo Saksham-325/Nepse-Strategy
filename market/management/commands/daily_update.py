@@ -24,6 +24,7 @@ STEPS = [
     ("precompute_phase1", "Precomputing Phase 1 screeners (fast pages)"),
     ("precompute_footprint", "Precomputing Daily Footprint (fast page)"),
     ("precompute_broker_zone", "Precomputing Broker Accumulation/Distribution"),
+    ("precompute_broker_sections", "Precomputing Broker Heatmap/Favourite/Top/BO proxy"),
 ]
 
 

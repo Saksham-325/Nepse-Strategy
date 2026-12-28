@@ -26,11 +26,10 @@
 
 <h2>Broker Zone</h2><div class="grid">
 <a class="card card-link" href="{% url 'broker_zone' %}"><h3>🏦 Accumulation / Distribution</h3><p class="muted">5/10/20/30-day broker net flow, persistence and rotation.</p><span class="badge">Live from stored summaries</span><p class="open">Open Broker Zone →</p></a>
-<a class="card card-link" href="{% url 'fake_flow' %}"><h3>🕵️ Fake-Flow Filter</h3><p class="muted">Raw flow vs suspicious bulk/pair/cross flow vs adjusted genuine flow.</p><span class="badge data">Contract import pending</span><p class="open">Open Fake-Flow Filter →</p></a>
 <a class="card card-link" href="{% url 'bo_to_bo' %}"><h3>🔁 BO-to-BO Transfer Check</h3><p class="muted">Holding jump without matching live-market quantity = possible off-market transfer — verify.</p><span class="badge planned">Needs holding-change data</span><p class="open">Open BO-to-BO Check →</p></a>
 <a class="card card-link" href="{% url 'broker_heatmap' %}"><h3>🔥 Broker HeatMap / Entry-Exit</h3><p class="muted">Multi-day broker net-flow heat, persistence and entry/exit rotation.</p><span class="badge">Live from stored summaries</span><p class="open">Open HeatMap →</p></a>
-<a class="card card-link" href="{% url 'phase1_page' 'broker-favorite' %}"><h3>❤️ Broker Favorite</h3><p class="muted">Persistent 30D broker-client net buying.</p><span class="badge">Working</span><p class="open">Open Broker Favorite →</p></a>
-<a class="card card-link" href="{% url 'phase1_page' 'broker-top-buy-sell' %}"><h3>👥 Broker Top Buy / Sell</h3><p class="muted">Heaviest brokers on latest stored day.</p><span class="badge">Working</span><p class="open">Open Top Buy/Sell →</p></a>
+<a class="card card-link" href="{% url 'phase1_page' 'broker-favorite' %}"><h3>❤️ Broker Favorite</h3><p class="muted">Stocks one broker's clients keep net-buying — score, share of official volume, persistence.</p><span class="badge">Working</span><p class="open">Open Broker Favorite →</p></a>
+<a class="card card-link" href="{% url 'phase1_page' 'broker-top-buy-sell' %}"><h3>👥 Broker Top Buy / Sell</h3><p class="muted">Heaviest buying brokers left, heaviest selling right — Net Buy/Sell recomputed.</p><span class="badge">Working</span><p class="open">Open Top Buy/Sell →</p></a>
 <a class="card card-link" href="{% url 'phase1_page' 'broker-entry-exit' %}"><h3>🚪 Broker Entry / Exit</h3><p class="muted">Flow flipping: last 5D vs prior 25D.</p><span class="badge">Working</span><p class="open">Open Entry/Exit →</p></a>
 </div>
 

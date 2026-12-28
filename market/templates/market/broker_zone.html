@@ -3,7 +3,7 @@
 
 {% block extra_head %}
 <style>
-.bz-hero{padding:30px;border-radius:24px;background:linear-gradient(135deg,#0f2b52,#071426);border:1px solid var(--border);margin-bottom:22px}
+.bz-hero{padding:20px;border-radius:24px;background:linear-gradient(135deg,#0f2b52,#071426);border:1px solid var(--border);margin-bottom:22px}
 .bz-eyebrow{color:var(--blue);font-size:12px;font-weight:800;letter-spacing:.14em;text-transform:uppercase;margin:0 0 8px}
 .bz-hero h1{font-size:40px;margin:0 0 10px;line-height:1.1}
 .bz-lead{color:#cbd5e1;max-width:920px;margin:0 0 20px;line-height:1.6}
@@ -17,6 +17,7 @@
 .bz-controls{display:flex;gap:18px;flex-wrap:wrap;align-items:center;justify-content:space-between}
 .bz-pills{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
 .bz-pills .bz-label{color:var(--muted);font-size:13px;font-weight:700;margin-right:2px}
+.bz-window-note{color:var(--muted);font-size:12px;width:100%}
 .bz-pill{display:inline-block;padding:7px 16px;border-radius:999px;border:1px solid var(--border);background:var(--panel2);color:#cbd5e1;font-size:14px}
 .bz-pill:hover{text-decoration:none;border-color:var(--blue)}
 .bz-pill.active{background:#14532d;border-color:var(--green);color:#dcfce7}
@@ -163,15 +164,6 @@
 {% block content %}
 
 <section class="bz-hero">
-  <p class="bz-eyebrow">Broker Zone · AI Agent Decision Layer</p>
-  <h1>Search a stock. Get the broker verdict.</h1>
-  <p class="bz-lead">
-    Type a symbol such as <strong>NABIL</strong>. The agent calculates <strong>1, 2, 5, 7, 10, 20, 30, 50,
-    100, 200 and 300 trading-day</strong> broker-client flow, then tells you whether the stock is
-    <strong>Accumulating, Distributing or Mixed</strong> and what to do next. You do not need to calculate the tables yourself.
-    <strong>Broker client flow is not a holding:</strong> it aggregates every client trading through a
-    broker firm, it is not the broker firm's own shares, and it never identifies a person or institution.
-  </p>
 
   <form class="bz-search" method="get" action="">
     <input type="text" name="symbol" list="bz-companies" value="{{ symbol }}"
@@ -182,24 +174,21 @@
         <option value="{{ company.symbol }}" label="{{ company.name }}{% if company.sector %} · {{ company.sector }}{% endif %}"></option>
       {% endfor %}
     </datalist>
-    <input type="hidden" name="days" value="30">
-    <button type="submit">Ask AI Agent</button>
+    <input type="hidden" name="days" value="{{ days }}">
+    <input type="hidden" name="days" value="{{ days }}">
+  {% if symbol %}<input type="hidden" name="symbol" value="{{ symbol }}">{% endif %}
+  <input type="hidden" name="ad_days" value="{{ ad_days }}">
+    <button type="submit">Search</button>
   </form>
 
   <div class="bz-controls">
-    <nav class="bz-pills" aria-label="Analysis window">
-      <span class="bz-label">Window</span>
+    <nav class="bz-pills" aria-label="Stock Agent window">
+      <span class="bz-label">Stock Agent window</span>
       {% for window in windows %}
-        <a class="bz-pill{% if days == window %} active{% endif %}" href="?days={{ window }}{% if selected %}&amp;symbol={{ selected.symbol|urlencode }}{% elif symbol %}&amp;symbol={{ symbol|urlencode }}{% endif %}">{{ window }}D</a>
+        <a class="bz-pill{% if days == window %} active{% endif %}" href="?days={{ window }}&amp;ad_days={% if window == 1 or window == 5 or window == 10 or window == 20 or window == 30 %}{{ window }}{% else %}{{ ad_days }}{% endif %}{% if selected %}&amp;symbol={{ selected.symbol|urlencode }}{% elif symbol %}&amp;symbol={{ symbol|urlencode }}{% endif %}">{{ window }}D</a>
       {% endfor %}
+      <span class="bz-window-note">For the searched stock only (1–300D). The all-stocks ranking below has its own Ranking window (1–30D); shared windows stay in sync.</span>
     </nav>
-    <p class="bz-coverage">
-      Selected window: <strong>{{ days }} trading days</strong> (default 30D) ·
-      total stored broker history: <strong>{{ stored_broker_days }} trading day{{ stored_broker_days|pluralize }}</strong>
-      
-      {% if stored_broker_days < days %}<br><span class="warn">The {{ days }}D window is capped at {{ stored_broker_days }} stored trading days. Coverage is shown for every window; nothing is invented.</span>{% endif %}
-      {% if not stored_broker_days %}<br><span class="warn">No broker summary data is stored yet, so no flow figures can be shown.</span>{% endif %}
-    </p>
   </div>
 </section>
 
@@ -207,12 +196,6 @@
   <div class="bz-alert" role="alert">
     <strong>“{{ not_found }}” was not found</strong> among active listed companies.
     Check the symbol spelling, or pick a stock from the accumulation-watch table below.
-  </div>
-{% elif not analysis %}
-  <div class="bz-alert">
-    <strong>Start with one stock:</strong> search a symbol above, or click any stock in the
-    accumulation-watch table below. The full verdict, concentration, float and contract checks
-    appear here for that stock — market-wide broker totals are kept secondary, at the bottom.
   </div>
 {% endif %}
 
@@ -271,7 +254,7 @@
     <p>Every requested window is calculated separately. “Net flow” is shown as top-3 buyer net, top-3 seller net and dominance net,
        because total net across all brokers always cancels to zero. Actual days are capped by stored trading days.</p>
   </div>
-  <div class="bz-table-wrap">
+<div class="bz-table-wrap">
     <table>
       <tr><th>Window</th><th>Days used</th><th>Verdict</th><th>Score</th><th title="Net shares bought by clients of top-3 buying brokers">Top-3 buy net</th><th title="Net shares sold by clients of top-3 selling brokers">Top-3 sell net</th><th title="Buy net minus sell net: positive = buyers dominate">Who dominates</th><th title="Top-3 buy net as % of all traded volume">Buy strength</th><th title="Top-3 sell net as % of all traded volume">Sell strength</th><th title="How often top buyer / top seller stayed on same side">Consistency B/S</th><th title="Net-buyer broker firms vs net-seller firms">Buyers vs sellers</th><th>Price move</th><th>Volume</th></tr>
       {% for w in agent.windows %}
@@ -596,7 +579,7 @@
           <tr><th>#</th><th>Broker (clients of)</th><th>Buy</th><th>Sell</th><th>Net</th><th>Net % vol</th><th>Consistency</th><th>Avg buy price</th></tr>
           {% for row in analysis.buyers %}
             <tr>
-              <td>{{ forloop.counter }}</td>
+              <td>{{ ad_page.start_index|add:forloop.counter0 }}</td>
               <td class="bz-broker-cell">{{ row.broker_code }}{% if row.broker_name %}<span>{{ row.broker_name }}</span>{% endif %}</td>
               <td>{{ row.buy_quantity|intcomma }}</td>
               <td>{{ row.sell_quantity|intcomma }}</td>
@@ -687,28 +670,32 @@
      and fundamentals, then paper-trade before real money. Stocks without official volume data
      are excluded because their concentration cannot be measured reliably.</p>
 </div>
-<nav class="bz-pills" aria-label="Accumulation distribution window">
-  <span class="bz-label">Window</span>
+<nav class="bz-pills" aria-label="Ranking window">
+  <span class="bz-label">Ranking window</span>
   {% for w in ad_windows %}
-    <a class="bz-pill{% if ad_days == w %} active{% endif %}" href="?ad_days={{ w }}&amp;ad_filter={{ ad_filter }}#accumulation-distribution">{{ w }}D</a>
+    <a class="bz-pill{% if ad_days == w %} active{% endif %}" href="?days={{ w }}&amp;ad_days={{ w }}&amp;ad_filter={{ ad_filter }}{% if symbol %}&amp;symbol={{ symbol|urlencode }}{% endif %}#accumulation-distribution">{{ w }}D</a>
   {% endfor %}
+  <span class="bz-window-note">For this all-stocks Accumulation / Distribution ranking only (1–30D). Clicking also sets the Stock Agent window above to the same days.</span>
 </nav>
 <div class="bz-ad-cards">
-  <a class="bz-ad-card{% if ad_filter == 'all' %} active{% endif %}" href="?ad_days={{ ad_days }}&amp;ad_filter=all#accumulation-distribution"><b>{{ ad.counts.total }}</b><span>All ranked stocks</span></a>
-  <a class="bz-ad-card positive{% if ad_filter == 'accumulation' %} active{% endif %}" href="?ad_days={{ ad_days }}&amp;ad_filter=accumulation#accumulation-distribution"><b>{{ ad.counts.accumulation }}</b><span>Accumulation</span></a>
-  <a class="bz-ad-card negative{% if ad_filter == 'distribution' %} active{% endif %}" href="?ad_days={{ ad_days }}&amp;ad_filter=distribution#accumulation-distribution"><b>{{ ad.counts.distribution }}</b><span>Distribution</span></a>
-  <a class="bz-ad-card warning{% if ad_filter == 'caution' %} active{% endif %}" href="?ad_days={{ ad_days }}&amp;ad_filter=caution#accumulation-distribution"><b>{{ ad.counts.caution }}</b><span>Two-sided — verify</span></a>
+  <a class="bz-ad-card{% if ad_filter == 'all' %} active{% endif %}" href="?days={{ days }}&amp;ad_days={{ ad_days }}&amp;ad_filter=all#accumulation-distribution"><b>{{ ad.counts.total }}</b><span>All ranked stocks</span></a>
+  <a class="bz-ad-card positive{% if ad_filter == 'accumulation' %} active{% endif %}" href="?days={{ days }}&amp;ad_days={{ ad_days }}&amp;ad_filter=accumulation#accumulation-distribution"><b>{{ ad.counts.accumulation }}</b><span>Accumulation</span></a>
+  <a class="bz-ad-card negative{% if ad_filter == 'distribution' %} active{% endif %}" href="?days={{ days }}&amp;ad_days={{ ad_days }}&amp;ad_filter=distribution#accumulation-distribution"><b>{{ ad.counts.distribution }}</b><span>Distribution</span></a>
+  <a class="bz-ad-card warning{% if ad_filter == 'caution' %} active{% endif %}" href="?days={{ days }}&amp;ad_days={{ ad_days }}&amp;ad_filter=caution#accumulation-distribution"><b>{{ ad.counts.caution }}</b><span>Two-sided — verify</span></a>
 </div>
 <form class="bz-ad-controls" method="get" action="#accumulation-distribution">
+  <input type="hidden" name="days" value="{{ days }}">
+  {% if symbol %}<input type="hidden" name="symbol" value="{{ symbol }}">{% endif %}
   <input type="hidden" name="ad_days" value="{{ ad_days }}">
   <input type="hidden" name="ad_filter" value="{{ ad_filter }}">
   <input type="text" name="ad_q" value="{{ ad_q }}" placeholder="Search symbol or company in this ranking…" aria-label="Search ranking">
   <button type="submit">Search</button>
-  {% if ad_q %}<a class="bz-pill" href="?ad_days={{ ad_days }}&amp;ad_filter={{ ad_filter }}#accumulation-distribution">Clear search</a>{% endif %}
+  {% if ad_q %}<a class="bz-pill" href="?days={{ days }}&amp;ad_days={{ ad_days }}&amp;ad_filter={{ ad_filter }}#accumulation-distribution">Clear search</a>{% endif %}
 </form>
+<p class="bz-window-note">Showing {{ ad_page.start_index }}–{{ ad_page.end_index }} of {{ ad_total }} stock{{ ad_total|pluralize }} in this filter.</p>
 <div class="bz-table-wrap">
   <table class="bz-ad-table">
-    <thead><tr><th>#</th><th>Stock</th><th>Verdict</th><th>Score (labelled by side)</th><th>Top broker (clients of)</th><th>Net qty</th><th>Accum %</th><th>Avg rate</th><th>Buy / Sell conc.</th><th>Persistence</th><th>Price {{ ad_days }}D</th><th>Volume</th><th>Vol vs prior</th><th>Action</th></tr></thead>
+    <thead><tr><th>#</th><th>Stock</th><th>Verdict</th><th>Score (labelled by side)</th><th>Top broker (clients of)</th><th>Net qty</th><th title="Net buy/sell % = |net| divided by that top broker's own bought (or sold) quantity. It is NOT a share of total market volume - for market share see Buy / Sell conc.">Net buy/sell %<span class="bz-broker-cell"><span>of top broker qty, not market volume</span></span></th><th>Avg rate</th><th>Buy / Sell conc.</th><th>Persistence</th><th>Price {{ ad_days }}D</th><th>Volume</th><th>Vol vs prior</th><th>Action</th></tr></thead>
     <tbody>
     {% for row in ad_rows %}
       <tr>
@@ -731,9 +718,9 @@
             {% if row.top_seller %}<span class="bz-dual invalid">{{ row.top_seller.net|intcomma }}<small>top seller net</small></span>{% endif %}
           {% elif row.tone == 'negative' and row.top_seller %}<span class="invalid">{{ row.top_seller.net|intcomma }}</span>{% elif row.top_buyer %}<span class="valid">+{{ row.top_buyer.net|intcomma }}</span>{% else %}—{% endif %}</td>
         <td>{% if row.tone == 'warning' %}
-            {% if row.top_buyer %}<span class="bz-dual">{{ row.top_buyer.accum_percent|floatformat:1 }}%<small>buyer accum %</small></span>{% endif %}
-            {% if row.top_seller %}<span class="bz-dual">{{ row.top_seller.accum_percent|floatformat:1 }}%<small>seller accum %</small></span>{% endif %}
-          {% elif row.tone == 'negative' and row.top_seller %}{{ row.top_seller.accum_percent|floatformat:1 }}%{% elif row.top_buyer %}{{ row.top_buyer.accum_percent|floatformat:1 }}%{% else %}—{% endif %}</td>
+            {% if row.top_buyer %}<span class="bz-dual">{{ row.top_buyer.accum_percent|floatformat:1 }}%<small>net buy % of buyer qty</small></span>{% endif %}
+            {% if row.top_seller %}<span class="bz-dual">{{ row.top_seller.accum_percent|floatformat:1 }}%<small>net sell % of seller qty</small></span>{% endif %}
+          {% elif row.tone == 'negative' and row.top_seller %}{{ row.top_seller.accum_percent|floatformat:1 }}%<span class="bz-broker-cell"><span>net sell %</span></span>{% elif row.top_buyer %}{{ row.top_buyer.accum_percent|floatformat:1 }}%<span class="bz-broker-cell"><span>net buy %</span></span>{% else %}—{% endif %}</td>
         <td>{% if row.tone == 'warning' %}
             {% if row.top_buyer and row.top_buyer.avg_price %}<span class="bz-dual">Rs. {{ row.top_buyer.avg_price|floatformat:2 }}<small>buyer avg rate</small></span>{% endif %}
             {% if row.top_seller and row.top_seller.avg_price %}<span class="bz-dual">Rs. {{ row.top_seller.avg_price|floatformat:2 }}<small>seller avg rate</small></span>{% endif %}
@@ -754,6 +741,13 @@
     </tbody>
   </table>
 </div>
+{% if ad_page.paginator.num_pages > 1 %}
+<nav class="bz-window-row" aria-label="Ranking pages">
+  {% if ad_page.has_previous %}<a class="bz-pill" href="?days={{ days }}&amp;ad_days={{ ad_days }}&amp;ad_filter={{ ad_filter }}{% if ad_q %}&amp;ad_q={{ ad_q|urlencode }}{% endif %}{% if symbol %}&amp;symbol={{ symbol|urlencode }}{% endif %}&amp;ad_page={{ ad_page.previous_page_number }}#accumulation-distribution">← Previous</a>{% endif %}
+  <span class="bz-window-note">Page {{ ad_page.number }} of {{ ad_page.paginator.num_pages }}</span>
+  {% if ad_page.has_next %}<a class="bz-pill" href="?days={{ days }}&amp;ad_days={{ ad_days }}&amp;ad_filter={{ ad_filter }}{% if ad_q %}&amp;ad_q={{ ad_q|urlencode }}{% endif %}{% if symbol %}&amp;symbol={{ symbol|urlencode }}{% endif %}&amp;ad_page={{ ad_page.next_page_number }}#accumulation-distribution">Next →</a>{% endif %}
+</nav>
+{% endif %}
 <p class="bz-disclaimer">Method: net is always recomputed as buy − sell (stored net is never trusted).
   Concentration = top-3 broker net ÷ <strong>official traded volume</strong>; rows flag when broker-summary
   coverage of official volume is incomplete. Score (0–100, capped under 5 days) = C concentration
@@ -761,8 +755,9 @@
   move size — absorption / markup / distribution into strength / weakness; missing price data earns
   no T points. Accumulation and distribution scores are calculated separately and both are shown,
   labelled; ranking uses the selected side's score. Persistence shows net days / traded days / market
-  days for the top broker plus top-3 group persistence. Accum % = |net| ÷ that broker's bought (or
-  sold) quantity; avg rate = amount ÷ quantity. Ordinary shares only. Watchlist ranking, not a
+  days for the top broker plus top-3 group persistence. Net buy/sell % = |net| ÷ that top broker's own bought (or sold) quantity —
+  e.g. 97% means almost everything that broker sold was net selling; it is NOT 97% of total market
+  volume (market share is the Buy / Sell conc. column); avg rate = amount ÷ quantity. Ordinary shares only. Watchlist ranking, not a
   buy/sell signal.</p>
 
 <details class="bz-details">

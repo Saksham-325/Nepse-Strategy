@@ -80,6 +80,12 @@ class BrokerAccumTests(TestCase):
                                     "ad_q": "DISTR"})
         html = response.content.decode()
         self.assertIn("DISTR", html)
+        # Net buy/sell % label: not market volume, side-specific sublabel
+        self.assertIn("Net buy/sell %", html)
+        self.assertIn("of top broker qty, not market volume", html)
+        self.assertIn("net sell %", html)
+        self.assertNotIn("Accum %", html)
+        self.assertIn("NOT 97% of total market", html)
 
 
 class BrokerAccumAuditTests(TestCase):
@@ -244,3 +250,101 @@ class BrokerAccumAuditTests(TestCase):
         self.assertIn("C 45", html)
         self.assertIn("net /", html)
         self.assertIn("Same broker both sides: X9", html)
+
+
+class BrokerZoneFix4Tests(TestCase):
+    def test_one_day_never_strong_and_uses_per_change(self):
+        make_stock("ONEDAY", 4000, days=1)
+        DailyPrice.objects.filter(company__symbol="ONEDAY").update(
+            per_change=Decimal("-4.00"))
+        rows = {r["symbol"]: r for r in compute_window(1)["rows"]}
+        self.assertIn("ONEDAY", rows)
+        self.assertNotIn("Strong", rows["ONEDAY"]["label"])
+        self.assertEqual(rows["ONEDAY"]["price_return"], -4.0)
+
+    def test_adjusted_return_ignores_bonus_drop(self):
+        make_stock("BONUS", 4000, days=5)
+        prices = list(DailyPrice.objects.filter(
+            company__symbol="BONUS").order_by("date"))
+        for i, p in enumerate(prices):
+            p.per_change = Decimal("0")
+            if i == 4:  # bonus day: raw close halves, official change 0
+                p.close = Decimal("50")
+            p.save()
+        rows = {r["symbol"]: r for r in compute_window(5)["rows"]}
+        self.assertEqual(rows["BONUS"]["price_return"], 0.0)
+
+    def test_top_search_section_simplified(self):
+        make_stock("ACCUM", 4000)
+        html = self.client.get(reverse("broker_zone")).content.decode()
+        self.assertNotIn("Search a stock. Get the broker verdict.", html)
+        self.assertNotIn("Start with one stock", html)
+        self.assertIn("Search stock symbol", html)
+        self.assertIn("30D", html)
+
+    def test_window_selectors_labelled_and_synced(self):
+        make_stock("ACCUM", 4000)
+        # Default: Stock Agent 30D, ranking follows it (was 1D/20D mismatch).
+        html = self.client.get(reverse("broker_zone")).content.decode()
+        self.assertIn("Stock Agent window", html)
+        self.assertIn("Ranking window", html)
+        self.assertIn("For the searched stock only (1–300D)", html)
+        self.assertIn("all-stocks Accumulation / Distribution ranking only (1–30D)", html)
+        self.assertIn("Broker Accumulation / Distribution — 30D", html)
+        # Shared window syncs both selectors.
+        html = self.client.get(reverse("broker_zone"),
+                               {"days": 10}).content.decode()
+        self.assertIn("Broker Accumulation / Distribution — 10D", html)
+        # Agent-only window (100D) keeps ranking at a valid 1-30D window.
+        html = self.client.get(reverse("broker_zone"),
+                               {"days": 100}).content.decode()
+        self.assertIn("Broker Accumulation / Distribution — 20D", html)
+        # Explicit ranking window still respected.
+        html = self.client.get(reverse("broker_zone"),
+                               {"days": 30, "ad_days": 5}).content.decode()
+        self.assertIn("Broker Accumulation / Distribution — 5D", html)
+
+
+class BrokerCountMatchTests(TestCase):
+    def test_counts_match_stored_rows_beyond_old_cap(self):
+        # 130 two-sided (high score) + 6 accumulation (lower score):
+        # old rows[:120] cap hid accumulation rows while card said 6.
+        d = date(2026, 12, 23)
+        buyer = Broker.objects.create(code="CB", name="Count Buyer")
+        seller = Broker.objects.create(code="CS", name="Count Seller")
+        fillers = [Broker.objects.create(code=f"CF{i}", name=f"Filler {i}")
+                   for i in range(10)]
+        def stock(symbol, buy_net, sell_net):
+            c = Company.objects.create(symbol=symbol, name=f"{symbol} Co",
+                                       sector="Hydro")
+            DailyPrice.objects.create(company=c, date=d, open=100, high=102,
+                                      low=98, close=100, volume=10000,
+                                      per_change=Decimal("0"))
+            entries = [(buyer, buy_net), (seller, sell_net)] + [
+                (f, (-buy_net - sell_net) // 10) for f in fillers]
+            for broker, net in entries:
+                buy_q = 5000 + max(net, 0)
+                sell_q = buy_q - net
+                BrokerDailySummary.objects.create(
+                    company=c, broker=broker, date=d, buy_quantity=buy_q,
+                    sell_quantity=sell_q, net_quantity=net,
+                    buy_amount=Decimal(buy_q * 100),
+                    sell_amount=Decimal(sell_q * 100),
+                    net_amount=Decimal(net * 100), buy_trades=10,
+                    sell_trades=10)
+        for i in range(130):
+            stock(f"CAUT{i:03d}", 3000, -3000)   # two-sided 30%/30%
+        for i in range(6):
+            stock(f"ACCM{i}", 2600, -1000)       # accumulation 26% vs 10%
+        result = compute_window(1)
+        self.assertEqual(result["counts"]["total"], len(result["rows"]))
+        self.assertEqual(result["counts"]["accumulation"], 6)
+        visible = [r for r in result["rows"] if r["tone"] == "positive"]
+        self.assertEqual(len(visible), result["counts"]["accumulation"])
+        # Page filter shows all 6 accumulation stocks, with showing text.
+        resp = self.client.get(reverse("broker_zone"),
+                               {"ad_days": 1, "ad_filter": "accumulation"})
+        self.assertEqual(resp.status_code, 200)
+        for i in range(6):
+            self.assertContains(resp, f"ACCM{i}")
+        self.assertContains(resp, "of 6 stocks in this filter")

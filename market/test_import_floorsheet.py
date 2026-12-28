@@ -175,6 +175,7 @@ class DailyUpdateRobustnessTests(TestCase):
             "update_daily", "import_floorsheet",
             "update_predictions", "save_predictions", "precompute_phase1",
             "precompute_footprint", "precompute_broker_zone",
+            "precompute_broker_sections",
         ])
         self.assertEqual(result["failures"], ["import_floorsheet"])
 

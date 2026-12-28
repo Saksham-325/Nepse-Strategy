@@ -17,6 +17,9 @@ from .broker import (
     load_multi_day_broker_flow,
 )
 from .broker_accum import AD_WINDOWS, load_broker_accum
+from .broker_sections import DEFAULT_WINDOW as BS_DEFAULT
+from .broker_sections import WINDOWS as BS_WINDOWS
+from .broker_sections import load_broker_sections
 from .broker_agent import broker_agent_analysis
 from .broker_zone import (
     WINDOWS,
@@ -581,12 +584,17 @@ def broker_zone(request):
     ranking_days = min(days, 30)
     flow = load_multi_day_broker_flow(days=ranking_days, limit=10)
     # Accumulation / Distribution ranking (precomputed snapshot).
+    # Two selectors, labelled separately in the template: the top
+    # "Stock Agent window" (1-300D, searched stock only) and the
+    # "Ranking window" (1-30D, all-stocks ranking). Where they overlap
+    # they sync: with no explicit ad_days, the ranking follows the
+    # Stock Agent window when that window exists in the ranking.
     try:
-        ad_days = int(request.GET.get("ad_days", 20))
-    except ValueError:
-        ad_days = 20
+        ad_days = int(request.GET["ad_days"])
+    except (KeyError, ValueError):
+        ad_days = days if days in AD_WINDOWS else 20
     if ad_days not in AD_WINDOWS:
-        ad_days = 20
+        ad_days = days if days in AD_WINDOWS else 20
     ad_filter = request.GET.get("ad_filter") or "all"
     if ad_filter not in ("all", "accumulation", "distribution", "caution"):
         ad_filter = "all"
@@ -605,7 +613,10 @@ def broker_zone(request):
     rank_key = {"accumulation": "accum_score",
                 "distribution": "distrib_score"}.get(ad_filter, "score")
     ad_rows = sorted(ad_rows, key=lambda r: r.get(rank_key) or 0,
-                     reverse=True)[:40]
+                     reverse=True)
+    ad_total = len(ad_rows)
+    ad_page = Paginator(ad_rows, 40).get_page(request.GET.get("ad_page"))
+    ad_rows = ad_page
     return render(request, "market/broker_zone.html", {
         "days": days, "windows": WINDOWS, "symbol": symbol,
         "companies": companies, "selected": selected, "analysis": analysis,
@@ -613,7 +624,8 @@ def broker_zone(request):
         "stored_broker_days": stored_broker_day_count(),
         "broker_q": broker_q, "tab": tab, "ad": ad, "ad_rows": ad_rows,
         "ad_days": ad_days, "ad_windows": AD_WINDOWS,
-        "ad_filter": ad_filter, "ad_q": ad_q,
+        "ad_filter": ad_filter, "ad_q": ad_q, "ad_page": ad_page,
+        "ad_total": ad_total,
         "date_from": date_from, "date_to": date_to,
     })
 
@@ -679,41 +691,78 @@ def _latest_broker_concentration(limit=20):
     return latest_date, rows[:limit]
 
 
+
 def fake_flow(request):
-    latest_date, concentration = _latest_broker_concentration()
-    return render(request, "market/fake_flow.html", {
-        "latest_date": latest_date,
-        "concentration": concentration,
-        "contract_data_available": False,
-    })
+    # Fake-Flow section removed (2026-12-28): old links go home.
+    return redirect("dashboard")
+
+
+def _broker_section(request, key, filters, sorts, default_sort):
+    payload = load_broker_sections()
+    try:
+        window = int(request.GET.get("window", BS_DEFAULT))
+    except (TypeError, ValueError):
+        window = BS_DEFAULT
+    if window not in BS_WINDOWS:
+        window = BS_DEFAULT
+    data = payload["windows"][str(window)]
+    query = (request.GET.get("q") or "").strip().upper()
+    filt = request.GET.get("filter") or ""
+    if filt not in filters:
+        filt = ""
+    sort = request.GET.get("sort") or default_sort
+    if sort not in sorts:
+        sort = default_sort
+    def match(r):
+        hay = " ".join(str(r.get(k) or "") for k in
+                       ("symbol", "name", "broker", "broker_name")).upper()
+        return not query or query in hay
+    rows = [r for r in data[key] if match(r)
+            and (not filt or filters[filt](r))]
+    rows = sorted(rows, key=sorts[sort],
+                  reverse=sort not in ("symbol", "broker"))
+    paginator = Paginator(rows, 40)
+    page_obj = paginator.get_page(request.GET.get("page"))
+    return {"window": window, "windows": BS_WINDOWS, "query": query,
+            "filter": filt, "sort": sort, "counts": data.get("counts") or {},
+            "latest_date": data.get("latest_date"),
+            "days_available": data.get("days_available", 0),
+            "filtered_total": len(rows), "page_obj": page_obj,
+            "showing_from": page_obj.start_index() if rows else 0,
+            "showing_to": page_obj.end_index() if rows else 0}
 
 
 def bo_to_bo(request):
-    latest_date, concentration = _latest_broker_concentration()
-    return render(request, "market/bo_to_bo.html", {
-        "latest_date": latest_date,
-        "concentration": concentration,
-        "holding_data_available": False,
-    })
+    ctx = _broker_section(
+        request, "bo_proxy",
+        {"both-sides": lambda r: bool(r["both_sides_brokers"])},
+        {"score": lambda r: r["score"],
+         "volume": lambda r: r["official_volume"],
+         "symbol": lambda r: r["symbol"]}, "score")
+    ctx["holding_data_available"] = False
+    return render(request, "market/bo_to_bo.html", ctx)
 
 
 def broker_heatmap(request):
-    flow = load_multi_day_broker_flow(days=30, limit=100)
-    rows = sorted(
-        flow["buyers"] + flow["sellers"],
-        key=lambda x: abs(x["net_quantity"]),
-        reverse=True,
-    )[:40]
-    max_abs = max((abs(r["net_quantity"]) for r in rows), default=0)
-    for row in rows:
-        row["heat_percent"] = (
-            round(abs(row["net_quantity"]) / max_abs * 100)
-            if max_abs else 0
-        )
-        row["entry_exit"] = row["rotation"]
-    return render(request, "market/broker_heatmap.html", {
-        "flow": flow, "rows": rows,
-    })
+    ctx = _broker_section(
+        request, "heatmap",
+        {"buying": lambda r: r["side"] == "buying",
+         "selling": lambda r: r["side"] == "selling"},
+        {"heat": lambda r: abs(r["heat"]), "net": lambda r: abs(r["net"]),
+         "gross": lambda r: r["gross"],
+         "broker": lambda r: str(r["broker"])}, "heat")
+    return render(request, "market/broker_heatmap.html", ctx)
+
+
+def broker_favorite(request):
+    ctx = _broker_section(
+        request, "favorite",
+        {"strong": lambda r: r["label"] == "Strong Favourite"},
+        {"score": lambda r: r["score"], "share": lambda r: r["share"],
+         "net": lambda r: r["net"],
+         "persistence": lambda r: r["persistence"],
+         "symbol": lambda r: r["symbol"]}, "score")
+    return render(request, "market/broker_favorite.html", ctx)
 
 
 def ipo_strategy(request):
@@ -793,6 +842,8 @@ def dividends_mutual_funds(request):
 
 
 def phase1_page(request, slug):
+    if slug == "broker-favorite":
+        return broker_favorite(request)
     try:
         window = int(request.GET.get("window", 1))
     except (TypeError, ValueError):
@@ -953,6 +1004,15 @@ def phase1_page(request, slug):
         context.update({"section": section, "page_obj": page,
                         "query": query, "sort": sort, "total": len(rows),
                         "sr_filter": sr_filter, "sw_filter": sw_filter})
+    if slug == "broker-top-buy-sell":
+        query = (request.GET.get("q") or "").strip().upper()
+        context["query"] = query
+        if query and context.get("top"):
+            top = dict(context["top"])
+            for k in ("top_buyers", "top_sellers"):
+                top[k] = [r for r in top[k] if query in str(r["broker"]).upper()
+                          or query in (r.get("broker_name") or "").upper()]
+            context["top"] = top
     return render(request, template, context)
 
 

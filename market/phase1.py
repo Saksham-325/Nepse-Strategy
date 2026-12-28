@@ -14,7 +14,7 @@ from datetime import timedelta
 
 from django.core.cache import cache
 from django.db import OperationalError, connection
-from django.db.models import Case, Count, IntegerField, Max, Min, Q, Sum, When
+from django.db.models import F, Case, Count, IntegerField, Max, Min, Q, Sum, When
 
 from .indicators import rsi as rsi_series
 from .adjusted import adjusted_candles
@@ -752,7 +752,7 @@ def broker_top_buy_sell(window=1):
         window = 1
     # v3: professional English layout, side-specific stock lists;
     # old snapshots must not serve the previous payload.
-    return _stored(f"broker-top-v3-{window}", _broker_fingerprint(),
+    return _stored(f"broker-top-v4-{window}", _broker_fingerprint(),
                    lambda: _broker_top_uncached(window))
 
 
@@ -771,7 +771,7 @@ def _broker_top_uncached(window):
     totals = list(base.values("broker_id", "broker__code", "broker__name")
                   .annotate(buy=Sum("buy_quantity"),
                             sell=Sum("sell_quantity"),
-                            net=Sum("net_quantity")))
+                            net=Sum(F("buy_quantity") - F("sell_quantity"))))
     def _row(r):
         return _net_fields({"broker": r["broker__code"],
                 "broker_name": r["broker__name"] or "",
@@ -793,7 +793,7 @@ def _broker_top_uncached(window):
                           "company__name")
                   .annotate(buy=Sum("buy_quantity"),
                             sell=Sum("sell_quantity"),
-                            net=Sum("net_quantity"))):
+                            net=Sum(F("buy_quantity") - F("sell_quantity")))):
             per_stock[r["broker__code"]].append(_net_fields({
                 "symbol": r["company__symbol"],
                 "name": r["company__name"] or "",
@@ -828,7 +828,7 @@ def _top_decision(window, dates, codes, top_buyers, top_sellers):
         rows = (_exclude_mutual_funds(BrokerDailySummary.objects.filter(
                     broker__code__in=codes,
                     date__gte=dates[-n], date__lte=dates[-1]))
-                .aggregate(net=Sum("net_quantity")))
+                .aggregate(net=Sum(F("buy_quantity") - F("sell_quantity"))))
         return rows["net"] or 0
     short_net, long_net = _net(short_n), _net(long_n)
     top = top_buyers[0]
@@ -906,7 +906,7 @@ def _broker_detail_uncached(broker, window):
                   .values("company__symbol", "company__name")
                   .annotate(buy=Sum("buy_quantity"),
                             sell=Sum("sell_quantity"),
-                            net=Sum("net_quantity")))]
+                            net=Sum(F("buy_quantity") - F("sell_quantity"))))]
     return {"broker": broker.code, "broker_name": broker.name or "",
             "window": window, "actual_days": actual,
             "stored_days": stored_days, "latest_date": latest,

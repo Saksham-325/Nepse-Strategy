@@ -25,7 +25,7 @@ from .models import BrokerDailySummary, Company, DailyPrice, PrecomputedSnapshot
 from .scanner import is_ordinary_share
 
 AD_WINDOWS = (1, 5, 10, 20, 30)
-SNAPSHOT_KEY = "broker-accum-v3"
+SNAPSHOT_KEY = "broker-accum-v5"
 TOP_N = 40
 
 
@@ -112,7 +112,33 @@ def _group_persistence(company_id, broker_codes, dates, side):
             "percent": _pct(net_days, len(dates))}
 
 
-def _classify(buy_conc, sell_conc, buy_pers, sell_pers, price_return):
+def _fill_group_persistence(rows, dates):
+    """One batched query for all rows' top-3 group persistence."""
+    if not rows:
+        return
+    daily = {}
+    qs = (BrokerDailySummary.objects.filter(
+        date__gte=dates[0], date__lte=dates[-1])
+        .values("company_id", "broker__code", "date")
+        .annotate(net=Sum(F("buy_quantity") - F("sell_quantity"))))
+    for r in qs:
+        daily[(r["company_id"], r["broker__code"], r["date"])] = r["net"] or 0
+    for row in rows:
+        for side, codes in (("buy", row.pop("_buy_codes")),
+                            ("sell", row.pop("_sell_codes"))):
+            net_days = 0
+            for d in dates:
+                total = sum(daily.get((row["_cid"], c, d), 0) for c in codes)
+                if (side == "buy" and total > 0) or (side == "sell" and total < 0):
+                    net_days += 1
+            row[f"{side}_group_persistence"] = {
+                "net_days": net_days, "market_days": len(dates),
+                "percent": _pct(net_days, len(dates))}
+        row.pop("_cid")
+
+
+def _classify(buy_conc, sell_conc, buy_pers, sell_pers, price_return,
+              days_available=99):
     """Return (label, tone, action, reasons)."""
     reasons = []
     if buy_conc >= 20 and sell_conc >= 20:
@@ -124,9 +150,9 @@ def _classify(buy_conc, sell_conc, buy_pers, sell_pers, price_return):
         return ("Two-sided concentration — verify", "warning",
                 "Wait / verify contracts first", reasons)
     if buy_conc >= 15 and buy_conc >= sell_conc * 1.15 and buy_pers >= 50:
-        strong = buy_conc >= 25 and buy_pers >= 70
+        strong = buy_conc >= 25 and buy_pers >= 70 and days_available >= 5
         reasons.append(f"Top-3 buying brokers net-absorbed {buy_conc:.1f}% of "
-                       f"traded volume; the group net-bought on {buy_pers:.0f}% of market days.")
+                       f"traded volume; top buyer net-bought on {buy_pers:.0f}% of market days.")
         if price_return is not None and price_return <= 2:
             reasons.append("Price has not run away yet — buying looks like "
                            "absorption, not chasing (effort vs result).")
@@ -137,9 +163,9 @@ def _classify(buy_conc, sell_conc, buy_pers, sell_pers, price_return):
                 "positive",
                 "Watchlist — confirm trend/S-R, paper-trade first", reasons)
     if sell_conc >= 15 and sell_conc >= buy_conc * 1.15 and sell_pers >= 50:
-        strong = sell_conc >= 25 and sell_pers >= 70
+        strong = sell_conc >= 25 and sell_pers >= 70 and days_available >= 5
         reasons.append(f"Top-3 selling brokers net-supplied {sell_conc:.1f}% of "
-                       f"traded volume; the group net-sold on {sell_pers:.0f}% of market days.")
+                       f"traded volume; top seller net-sold on {sell_pers:.0f}% of market days.")
         if price_return is not None and price_return > 0:
             reasons.append("Price rose while supply came — classic distribution "
                            "into strength; demand is absorbing for now.")
@@ -181,12 +207,27 @@ def compute_window(days):
         by_company[row["company_id"]].append(row)
     companies = {c.id: c for c in Company.objects.filter(
         id__in=by_company.keys(), is_active=True)}
-    first_close, last_close = {}, {}
-    for cid, close in (DailyPrice.objects.filter(
+    first_close, last_close, price_returns = {}, {}, {}
+    _chain, _seen = {}, {}
+    for cid, close, per_change in (DailyPrice.objects.filter(
             date__gte=dates[0], date__lte=dates[-1])
-            .order_by("company_id", "date").values_list("company_id", "close")):
+            .order_by("company_id", "date")
+            .values_list("company_id", "close", "per_change")):
         first_close.setdefault(cid, float(close))
         last_close[cid] = float(close)
+        # Adjusted return: compound official per_change (bonus/right safe).
+        # 1D window uses that day's per_change; longer windows compound
+        # every day after the first stored close in the window.
+        if _seen.get(cid, 0) == 0 and len(dates) > 1:
+            _chain[cid] = 1.0
+        elif per_change is None:
+            _chain[cid] = None
+        elif cid not in _chain or _chain[cid] is not None:
+            _chain[cid] = _chain.get(cid, 1.0) * (1 + float(per_change) / 100)
+        _seen[cid] = _seen.get(cid, 0) + 1
+    for cid, factor in _chain.items():
+        if factor is not None:
+            price_returns[cid] = round((factor - 1) * 100, 2)
     # Volume context: window average vs prior-20-session average.
     win_avg = {r["company_id"]: float(r["a"] or 0) for r in
                DailyPrice.objects.filter(date__gte=dates[0], date__lte=dates[-1])
@@ -231,17 +272,18 @@ def compute_window(days):
             continue
         buy_conc = _pct(sum(i["total_net"] for i in buyers[:3]), total_volume)
         sell_conc = _pct(abs(sum(i["total_net"] for i in sellers[:3])), total_volume)
-        buy_group = _group_persistence(
-            cid, [i["broker__code"] for i in buyers[:3]], dates, "buy")
-        sell_group = _group_persistence(
-            cid, [i["broker__code"] for i in sellers[:3]], dates, "sell")
-        buy_pers = buy_group["percent"]
-        sell_pers = sell_group["percent"]
-        price_return = None
-        if cid in first_close and first_close[cid]:
+        # Score/classify persistence = single top broker (group of 3 is
+        # net-positive most days and inflated scores); group is extra info.
+        buy_pers = _pct(buyers[0]["positive_days"] or 0, len(dates)) if buyers else 0
+        sell_pers = _pct(sellers[0]["negative_days"] or 0, len(dates)) if sellers else 0
+        price_return = price_returns.get(cid)
+        if price_return is None and len(dates) > 1 and first_close.get(cid):
             price_return = round((last_close[cid] / first_close[cid] - 1) * 100, 2)
         label, tone, action, reasons = _classify(
-            buy_conc, sell_conc, buy_pers, sell_pers, price_return)
+            buy_conc, sell_conc, buy_pers, sell_pers, price_return, len(dates))
+        if len(dates) < 5 and tone in ("positive", "negative"):
+            reasons.append(f"Only {len(dates)} trading day(s) in this window — "
+                           "label capped at Watch, never Strong.")
         if tone == "neutral":
             continue  # ranking shows only meaningful flow
         accum_parts = _score_parts(buy_conc, buy_pers, buy_conc > sell_conc,
@@ -328,8 +370,9 @@ def compute_window(days):
             "volume_coverage": volume_coverage,
             "volume_incomplete": volume_incomplete,
             "same_broker_both_sides": both_sides,
-            "buy_group_persistence": buy_group,
-            "sell_group_persistence": sell_group,
+            "_cid": cid,
+            "_buy_codes": [i["broker__code"] for i in buyers[:3]],
+            "_sell_codes": [i["broker__code"] for i in sellers[:3]],
             "buy_concentration": buy_conc, "sell_concentration": sell_conc,
             "total_volume": total_volume,
             "price_return": price_return,
@@ -339,6 +382,7 @@ def compute_window(days):
             "top_buyer": broker_payload(buyers[0], "buy") if buyers else None,
             "top_seller": broker_payload(sellers[0], "sell") if sellers else None,
         })
+    _fill_group_persistence(rows, dates)
     rows.sort(key=lambda r: r["score"], reverse=True)
     counts = {
         "accumulation": sum(1 for r in rows if r["tone"] == "positive"),
@@ -347,7 +391,7 @@ def compute_window(days):
         "total": len(rows),
     }
     return {"days": days, "days_available": len(dates),
-            "latest_date": dates[-1].isoformat(), "rows": rows[:TOP_N * 3],
+            "latest_date": dates[-1].isoformat(), "rows": rows,  # all rows: card counts must match visible/filterable rows
             "counts": counts}
 
 
