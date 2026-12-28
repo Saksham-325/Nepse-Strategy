@@ -24,7 +24,7 @@ from .scanner import is_ordinary_share
 
 WINDOWS = (1, 5, 10, 20, 30)
 DEFAULT_WINDOW = 20
-SNAPSHOT_KEY = "broker-sections-v1"
+SNAPSHOT_KEY = "broker-sections-v3"  # v3: favourite grouped by company
 
 
 def _price_context(cid, dates):
@@ -120,6 +120,37 @@ def compute_window(days):
                          "label": "Strong Favourite" if score >= 70
                          and len(dates) >= 5 else "Favourite Watch"})
     favorite.sort(key=lambda x: x["score"], reverse=True)
+    # Group pairs into ONE row per company: DOLTI appears once, with every
+    # interested broker listed separately (own net buy + avg buy price).
+    grouped = {}
+    for p in favorite:
+        g = grouped.setdefault(p["symbol"], {
+            "symbol": p["symbol"], "name": p["name"], "sector": p["sector"],
+            "close": p["close"], "price_return": p["price_return"],
+            "coverage": p["coverage"],
+            "coverage_incomplete": p["coverage_incomplete"],
+            "official_volume": p["official_volume"],
+            "market_days": p["market_days"], "brokers": [],
+            "net": 0, "share": 0.0, "score": 0, "persistence": 0})
+        g["brokers"].append({k: p[k] for k in (
+            "broker", "broker_name", "net", "share", "avg_buy", "score",
+            "label", "persistence", "buy_days", "market_days")})
+        g["net"] += p["net"]
+        g["share"] = round(g["share"] + p["share"], 2)
+        g["score"] = max(g["score"], p["score"])
+        g["persistence"] = max(g["persistence"], p["persistence"])
+    favorite_pairs = favorite
+    favorite = []
+    for g in grouped.values():
+        g["brokers"].sort(key=lambda x: x["score"], reverse=True)
+        g["broker_count"] = len(g["brokers"])
+        # Compatibility fields so search/sort keep working unchanged.
+        g["broker"] = ", ".join(str(b["broker"]) for b in g["brokers"])
+        g["broker_name"] = ", ".join(b["broker_name"] for b in g["brokers"])
+        g["label"] = ("Strong Favourite" if g["score"] >= 70
+                      and len(dates) >= 5 else "Favourite Watch")
+        favorite.append(g)
+    favorite.sort(key=lambda x: x["score"], reverse=True)
     # --- Heatmap: broker-level net heat across all ordinary stocks ---
     daily = (BrokerDailySummary.objects.filter(
         date__gte=dates[0], date__lte=dates[-1])
@@ -200,9 +231,20 @@ def compute_window(days):
             "score": round(min(100, max(buyer["share"], -seller["share"]) * 2), 1),
         })
     bo.sort(key=lambda x: x["score"], reverse=True)
+    # Favourite rows are BROKER-STOCK PAIRS, not companies: one company
+    # (e.g. DOLTI) appears once per qualifying broker, so the pair count
+    # can be in the thousands while distinct companies are far fewer.
+    strong = [r for r in favorite if r["label"] == "Strong Favourite"]
+    strong_pairs = [r for r in favorite_pairs
+                    if r["label"] == "Strong Favourite"]
     counts = {
-        "favorite": len(favorite), "favorite_strong":
-            sum(1 for r in favorite if r["label"] == "Strong Favourite"),
+        "favorite": len(favorite),  # companies (one row each)
+        "favorite_pairs": len(favorite_pairs),
+        "favorite_companies": len(favorite),
+        "favorite_brokers": len({r["broker"] for r in favorite_pairs}),
+        "favorite_strong": len(strong),
+        "favorite_strong_pairs": len(strong_pairs),
+        "favorite_strong_companies": len(strong),
         "heatmap": len(heatmap),
         "buying_heat": sum(1 for r in heatmap if r["side"] == "buying"),
         "selling_heat": sum(1 for r in heatmap if r["side"] == "selling"),
