@@ -23,6 +23,7 @@ STEPS = [
     ("save_predictions", "Saving today's Top 3 predictions"),
     ("precompute_phase1", "Precomputing Phase 1 screeners (fast pages)"),
     ("precompute_footprint", "Precomputing Daily Footprint (fast page)"),
+    ("precompute_broker_zone", "Precomputing Broker Accumulation/Distribution"),
 ]
 
 

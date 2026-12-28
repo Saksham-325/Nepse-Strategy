@@ -16,6 +16,7 @@ from .broker import (
     load_broker_windows,
     load_multi_day_broker_flow,
 )
+from .broker_accum import AD_WINDOWS, load_broker_accum
 from .broker_agent import broker_agent_analysis
 from .broker_zone import (
     WINDOWS,
@@ -578,15 +579,35 @@ def broker_zone(request):
     # Ranking/market-wide totals stay capped at 30D for performance; the
     # selected stock agent always calculates every 1-300D window.
     ranking_days = min(days, 30)
-    ranking = top_accumulation_stocks(days=ranking_days, limit=15)
     flow = load_multi_day_broker_flow(days=ranking_days, limit=10)
+    # Accumulation / Distribution ranking (precomputed snapshot).
+    try:
+        ad_days = int(request.GET.get("ad_days", 20))
+    except ValueError:
+        ad_days = 20
+    if ad_days not in AD_WINDOWS:
+        ad_days = 20
+    ad_filter = request.GET.get("ad_filter") or "all"
+    if ad_filter not in ("all", "accumulation", "distribution", "caution"):
+        ad_filter = "all"
+    ad_q = (request.GET.get("ad_q") or "").strip().upper()
+    ad = load_broker_accum()["windows"][str(ad_days)]
+    tone_map = {"accumulation": "positive", "distribution": "negative",
+                "caution": "warning"}
+    ad_rows = [r for r in ad["rows"]
+               if ad_filter == "all" or r["tone"] == tone_map[ad_filter]]
+    if ad_q:
+        ad_rows = [r for r in ad_rows
+                   if ad_q in r["symbol"] or ad_q in r["name"].upper()]
+    ad_rows = ad_rows[:40]
     return render(request, "market/broker_zone.html", {
         "days": days, "windows": WINDOWS, "symbol": symbol,
         "companies": companies, "selected": selected, "analysis": analysis,
-        "agent": agent, "not_found": not_found, "ranking": ranking,
-        "ranking_days": ranking_days, "flow": flow,
+        "agent": agent, "not_found": not_found, "ranking_days": ranking_days, "flow": flow,
         "stored_broker_days": stored_broker_day_count(),
-        "broker_q": broker_q, "tab": tab,
+        "broker_q": broker_q, "tab": tab, "ad": ad, "ad_rows": ad_rows,
+        "ad_days": ad_days, "ad_windows": AD_WINDOWS,
+        "ad_filter": ad_filter, "ad_q": ad_q,
         "date_from": date_from, "date_to": date_to,
     })
 

@@ -151,7 +151,7 @@ class BrokerZoneProfessionalTests(TestCase):
     def test_page_is_stock_first_and_explains_data_needed(self):
         response = self.client.get(reverse("broker_zone"), {"symbol": "TEST", "days": 5})
         self.assertEqual(response.status_code, 200)
-        self.assertContains(response, "Top accumulation-watch stocks")
+        self.assertContains(response, "Broker Accumulation / Distribution")
         self.assertContains(response, "No verified share-structure snapshot is stored")
         self.assertContains(response, "No contract-level floorsheet rows are stored")
         self.assertContains(response, "not a guaranteed buy/sell recommendation")

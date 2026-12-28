@@ -128,6 +128,17 @@
 .bz-bsbar i{display:block}.bz-bsbar .buy{background:#22c55e}.bz-bsbar .sell{background:#ef4444}
 .bz-card dl{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin:10px 0 0}.bz-card dt{font-size:11px;text-transform:uppercase;opacity:.7}.bz-card dd{margin:0;font-weight:700}
 @media(max-width:700px){.bz-chart-row{grid-template-columns:95px 1fr 82px}}
+.bz-ad-cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(170px,100%),1fr));gap:14px;margin:16px 0}
+.bz-ad-card{display:block;border:1px solid var(--border);border-radius:16px;padding:16px;background:linear-gradient(160deg,var(--panel),var(--panel2));color:var(--text)}
+.bz-ad-card:hover{text-decoration:none;transform:translateY(-2px)}
+.bz-ad-card.active{outline:3px solid var(--blue)}
+.bz-ad-card b{display:block;font-size:28px;line-height:1.1}
+.bz-ad-card span{color:var(--muted);font-size:13px;font-weight:700}
+.bz-ad-card.positive b{color:var(--green)}.bz-ad-card.negative b{color:var(--red)}.bz-ad-card.warning b{color:var(--amber)}
+.bz-ad-controls{display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin:12px 0}
+.bz-ad-controls input{flex:1 1 220px;min-width:0;padding:11px 14px;border-radius:12px;border:1px solid var(--border);background:var(--panel2);color:var(--text)}
+.bz-ad-controls button{padding:11px 18px;border-radius:12px;border:1px solid var(--green);background:#14532d;color:#dcfce7;font-weight:800;cursor:pointer}
+@media(max-width:640px){.bz-ad-cards{grid-template-columns:1fr 1fr}.bz-ad-controls input,.bz-ad-controls button{flex:1 1 100%}}
 </style>
 {% endblock %}
 
@@ -645,36 +656,66 @@
   </article>
 {% endif %}
 
-<div class="bz-section">
-  <h2>Top accumulation-watch stocks — {{ ranking_days }}D ranking window</h2>
-  <p>All stocks ranked by concentrated, persistent raw client-flow buying over the
-     {{ ranking.days_available }} stored summary day{{ ranking.days_available|pluralize }}{% if ranking.latest_date %} (latest {{ ranking.latest_date|date:"Y-m-d" }}){% endif %}.
-     Score (0–100) rewards top-3 buy concentration and top-buyer persistence, plus buy-side dominance and a
-     positive price move{% if ranking.days_available < 5 %}; with fewer than 5 stored days the score is capped at 45{% endif %}.
-     This is a watchlist to investigate stock by stock — click a symbol for its full AI Agent analysis — not a buy list. Ranking is capped at 30D for speed; selected-stock agent uses all windows.</p>
+<div class="bz-section" id="accumulation-distribution">
+  <h2>Broker Accumulation / Distribution — {{ ad_days }}D</h2>
+  <p>Stock-first ranking from stored broker summaries{% if ad.latest_date %} · Data as of <strong>{{ ad.latest_date }}</strong>{% endif %}
+     · {{ ad.days_available }} trading day{{ ad.days_available|pluralize }} in window.
+     Accumulation = concentrated, persistent net buying by clients of few brokers;
+     distribution = the mirror image. Price and volume context is shown with the flow —
+     heavy buying with little price rise can mean absorption, persistent selling into a
+     rising price can mean distribution. Broker flow is <strong>not a holding</strong> and
+     summary data cannot prove bulk/cross contracts, so two-sided concentration is flagged
+     <strong>verify</strong>, never called fake. Watchlist only — confirm trend, support/resistance
+     and fundamentals, then paper-trade before real money.</p>
 </div>
+<nav class="bz-pills" aria-label="Accumulation distribution window">
+  <span class="bz-label">Window</span>
+  {% for w in ad_windows %}
+    <a class="bz-pill{% if ad_days == w %} active{% endif %}" href="?ad_days={{ w }}&amp;ad_filter={{ ad_filter }}#accumulation-distribution">{{ w }}D</a>
+  {% endfor %}
+</nav>
+<div class="bz-ad-cards">
+  <a class="bz-ad-card{% if ad_filter == 'all' %} active{% endif %}" href="?ad_days={{ ad_days }}&amp;ad_filter=all#accumulation-distribution"><b>{{ ad.counts.total }}</b><span>All ranked stocks</span></a>
+  <a class="bz-ad-card positive{% if ad_filter == 'accumulation' %} active{% endif %}" href="?ad_days={{ ad_days }}&amp;ad_filter=accumulation#accumulation-distribution"><b>{{ ad.counts.accumulation }}</b><span>Accumulation</span></a>
+  <a class="bz-ad-card negative{% if ad_filter == 'distribution' %} active{% endif %}" href="?ad_days={{ ad_days }}&amp;ad_filter=distribution#accumulation-distribution"><b>{{ ad.counts.distribution }}</b><span>Distribution</span></a>
+  <a class="bz-ad-card warning{% if ad_filter == 'caution' %} active{% endif %}" href="?ad_days={{ ad_days }}&amp;ad_filter=caution#accumulation-distribution"><b>{{ ad.counts.caution }}</b><span>Two-sided — verify</span></a>
+</div>
+<form class="bz-ad-controls" method="get" action="#accumulation-distribution">
+  <input type="hidden" name="ad_days" value="{{ ad_days }}">
+  <input type="hidden" name="ad_filter" value="{{ ad_filter }}">
+  <input type="text" name="ad_q" value="{{ ad_q }}" placeholder="Search symbol or company in this ranking…" aria-label="Search ranking">
+  <button type="submit">Search</button>
+  {% if ad_q %}<a class="bz-pill" href="?ad_days={{ ad_days }}&amp;ad_filter={{ ad_filter }}#accumulation-distribution">Clear search</a>{% endif %}
+</form>
 <div class="bz-table-wrap">
   <table>
-    <tr><th>#</th><th>Stock</th><th>Watch score</th><th>Verdict</th><th>Top buyer (clients of)</th><th>Buy conc.</th><th>Sell conc.</th><th>Persistence</th><th>Volume</th><th>Price</th><th>Close</th></tr>
-    {% for row in ranking.rows %}
+    <tr><th>#</th><th>Stock</th><th>Verdict</th><th>Score</th><th>Top broker (clients of)</th><th>Net qty</th><th>Accum %</th><th>Avg rate</th><th>Buy / Sell conc.</th><th>Persistence</th><th>Price {{ ad_days }}D</th><th>Volume</th><th>Vol vs prior</th><th>Action</th></tr>
+    {% for row in ad_rows %}
       <tr>
         <td>{{ forloop.counter }}</td>
-        <td class="bz-broker-cell"><a href="?symbol={{ row.company.symbol|urlencode }}&amp;days={{ ranking_days }}">{{ row.company.symbol }}</a><span>{{ row.company.name }}{% if row.company.sector %} · {{ row.company.sector }}{% endif %}</span></td>
+        <td class="bz-broker-cell"><a href="?symbol={{ row.symbol|urlencode }}&amp;days={{ ad_days }}">{{ row.symbol }}</a><span>{{ row.name }}{% if row.sector %} · {{ row.sector }}{% endif %}</span></td>
+        <td><span class="bz-badge {{ row.tone }}">{{ row.label }}</span></td>
         <td><span class="score">{{ row.score|floatformat:1 }}</span></td>
-        <td><span class="bz-badge {{ row.verdict.tone }}">{{ row.verdict.label }}</span></td>
-        <td>{% if row.top_buyer %}{{ row.top_buyer.broker_code }} <span class="valid">+{{ row.top_buyer.net_quantity|intcomma }}</span>{% else %}—{% endif %}</td>
-        <td class="valid">{{ row.buy_concentration|floatformat:2 }}%</td>
-        <td class="invalid">{{ row.sell_concentration|floatformat:2 }}%</td>
-        <td>{% if row.top_buyer %}{{ row.top_buyer.positive_days }}/{{ ranking.days_available }} ({{ row.top_buyer.buy_persistence|floatformat:0 }}%){% else %}—{% endif %}</td>
+        <td>{% if row.tone == 'negative' and row.top_seller %}<a href="{% url 'broker_detail' row.top_seller.code %}">{{ row.top_seller.code }}</a><span class="bz-broker-cell"><span>{{ row.top_seller.name }}</span></span>{% elif row.top_buyer %}<a href="{% url 'broker_detail' row.top_buyer.code %}">{{ row.top_buyer.code }}</a><span class="bz-broker-cell"><span>{{ row.top_buyer.name }}</span></span>{% else %}—{% endif %}</td>
+        <td>{% if row.tone == 'negative' and row.top_seller %}<span class="invalid">{{ row.top_seller.net|intcomma }}</span>{% elif row.top_buyer %}<span class="valid">+{{ row.top_buyer.net|intcomma }}</span>{% else %}—{% endif %}</td>
+        <td>{% if row.tone == 'negative' and row.top_seller %}{{ row.top_seller.accum_percent|floatformat:1 }}%{% elif row.top_buyer %}{{ row.top_buyer.accum_percent|floatformat:1 }}%{% else %}—{% endif %}</td>
+        <td>{% if row.tone == 'negative' and row.top_seller and row.top_seller.avg_price %}Rs. {{ row.top_seller.avg_price|floatformat:2 }}{% elif row.top_buyer and row.top_buyer.avg_price %}Rs. {{ row.top_buyer.avg_price|floatformat:2 }}{% else %}—{% endif %}</td>
+        <td><span class="valid">{{ row.buy_concentration|floatformat:1 }}%</span> / <span class="invalid">{{ row.sell_concentration|floatformat:1 }}%</span></td>
+        <td>{% if row.tone == 'negative' and row.top_seller %}{{ row.top_seller.active_days }}/{{ ad.days_available }} ({{ row.top_seller.persistence|floatformat:0 }}%){% elif row.top_buyer %}{{ row.top_buyer.active_days }}/{{ ad.days_available }} ({{ row.top_buyer.persistence|floatformat:0 }}%){% else %}—{% endif %}</td>
+        <td>{% if row.price_return is not None %}<span class="{% if row.price_return > 0 %}valid{% elif row.price_return < 0 %}invalid{% endif %}">{% if row.price_return > 0 %}+{% endif %}{{ row.price_return|floatformat:2 }}%</span>{% if row.latest_close %}<span class="bz-broker-cell"><span>Rs. {{ row.latest_close|floatformat:2 }}</span></span>{% endif %}{% else %}—{% endif %}</td>
         <td>{{ row.total_volume|intcomma }}</td>
-        <td>{% if row.price_return is not None %}<span class="{% if row.price_return > 0 %}valid{% elif row.price_return < 0 %}invalid{% endif %}">{% if row.price_return > 0 %}+{% endif %}{{ row.price_return|floatformat:2 }}%</span>{% else %}—{% endif %}</td>
-        <td>{% if row.latest_close is not None %}Rs. {{ row.latest_close|floatformat:2 }}{% else %}—{% endif %}</td>
+        <td>{% if row.volume_ratio %}{{ row.volume_ratio|floatformat:2 }}x{% else %}—{% endif %}</td>
+        <td class="bz-wrap-cell">{{ row.action }}<span class="bz-broker-cell"><span>{{ row.reasons|join:" " }}</span></span></td>
       </tr>
     {% empty %}
-      <tr><td colspan="11">No accumulation-watch ranking yet — broker summaries are not stored, or no stock passed the minimum-volume filter in this window.</td></tr>
+      <tr><td colspan="14">No stock passed the accumulation/distribution gates in this window{% if ad_q %} for “{{ ad_q }}”{% endif %} — or broker summaries are not stored yet. Nothing is invented to fill this table.</td></tr>
     {% endfor %}
   </table>
 </div>
+<p class="bz-disclaimer">Method: top-3 broker net concentration vs traded volume + top-broker persistence
+  (net-buy/sell days) + buy/sell dominance + price direction, score 0–100, capped when fewer than
+  5 summary days exist. Accum % = |net| ÷ that broker's bought (or sold) quantity; avg rate = amount ÷ quantity.
+  Ordinary shares only. This is a watchlist ranking, not a buy/sell signal.</p>
 
 <details class="bz-details">
   <summary>Market-wide broker flow (secondary context)</summary>

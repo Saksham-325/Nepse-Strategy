@@ -96,6 +96,8 @@ class BrokerZonePerformanceTests(TestCase):
         self.assertEqual(after["latest_date"], date(2026, 12, 10))
 
     def test_broker_zone_page_query_count_bounded(self):
+        from .broker_accum import precompute_broker_accum
+        precompute_broker_accum()  # daily_update does this; page reads snapshot
         with CaptureQueriesContext(connection) as ctx:
             response = self.client.get(
                 reverse("broker_zone"), {"symbol": "NABIL", "days": 30}
