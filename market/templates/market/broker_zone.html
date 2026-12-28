@@ -144,6 +144,18 @@
 .bz-ad-controls{display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin:12px 0}
 .bz-ad-controls input{flex:1 1 220px;min-width:0;padding:11px 14px;border-radius:12px;border:1px solid var(--border);background:var(--panel2);color:var(--text)}
 .bz-ad-controls button{padding:11px 18px;border-radius:12px;border:1px solid var(--green);background:#14532d;color:#dcfce7;font-weight:800;cursor:pointer}
+.bz-ad-controls input:focus-visible,.bz-ad-controls button:focus-visible,.bz-ad-card:focus-visible{outline:3px solid var(--blue);outline-offset:3px}
+.bz-section#accumulation-distribution{padding:24px;border:1px solid var(--border);border-radius:22px;background:linear-gradient(150deg,rgba(15,43,82,.55),rgba(7,20,38,.72));margin-bottom:18px}
+.bz-section#accumulation-distribution h2{font-size:clamp(23px,3vw,30px);letter-spacing:-.02em}
+.bz-section#accumulation-distribution p{max-width:1080px}
+.bz-ad-card{transition:transform .16s ease,border-color .16s ease,box-shadow .16s ease}
+.bz-ad-card.active{box-shadow:0 0 0 1px rgba(56,189,248,.35)}
+.bz-ad-card.positive{border-top:3px solid var(--green)}.bz-ad-card.negative{border-top:3px solid var(--red)}.bz-ad-card.warning{border-top:3px solid var(--amber)}
+.bz-ad-table{min-width:1500px}
+.bz-ad-table thead th{position:sticky;top:0;z-index:2;background:#10233b}
+.bz-ad-table tbody tr:hover{background:rgba(56,189,248,.055)}
+.bz-ad-table td{vertical-align:top;padding-top:12px;padding-bottom:12px}
+.bz-ad-empty{padding:20px!important;text-align:center;color:var(--muted);white-space:normal!important}
 @media(max-width:640px){.bz-ad-cards{grid-template-columns:1fr 1fr}.bz-ad-controls input,.bz-ad-controls button{flex:1 1 100%}}
 </style>
 {% endblock %}
@@ -672,7 +684,8 @@
      rising price can mean distribution. Broker flow is <strong>not a holding</strong> and
      summary data cannot prove bulk/cross contracts, so two-sided concentration is flagged
      <strong>verify</strong>, never called fake. Watchlist only — confirm trend, support/resistance
-     and fundamentals, then paper-trade before real money.</p>
+     and fundamentals, then paper-trade before real money. Stocks without official volume data
+     are excluded because their concentration cannot be measured reliably.</p>
 </div>
 <nav class="bz-pills" aria-label="Accumulation distribution window">
   <span class="bz-label">Window</span>
@@ -694,8 +707,9 @@
   {% if ad_q %}<a class="bz-pill" href="?ad_days={{ ad_days }}&amp;ad_filter={{ ad_filter }}#accumulation-distribution">Clear search</a>{% endif %}
 </form>
 <div class="bz-table-wrap">
-  <table>
-    <tr><th>#</th><th>Stock</th><th>Verdict</th><th>Score (labelled by side)</th><th>Top broker (clients of)</th><th>Net qty</th><th>Accum %</th><th>Avg rate</th><th>Buy / Sell conc.</th><th>Persistence</th><th>Price {{ ad_days }}D</th><th>Volume</th><th>Vol vs prior</th><th>Action</th></tr>
+  <table class="bz-ad-table">
+    <thead><tr><th>#</th><th>Stock</th><th>Verdict</th><th>Score (labelled by side)</th><th>Top broker (clients of)</th><th>Net qty</th><th>Accum %</th><th>Avg rate</th><th>Buy / Sell conc.</th><th>Persistence</th><th>Price {{ ad_days }}D</th><th>Volume</th><th>Vol vs prior</th><th>Action</th></tr></thead>
+    <tbody>
     {% for row in ad_rows %}
       <tr>
         <td>{{ forloop.counter }}</td>
@@ -735,8 +749,9 @@
         <td class="bz-wrap-cell">{{ row.action }}<span class="bz-broker-cell"><span>{{ row.reasons|join:" " }}</span></span>{% for b in row.same_broker_both_sides %}<span class="bz-coverage">Same broker both sides: {{ b.code }} buy {{ b.buy_share|floatformat:1 }}% / sell {{ b.sell_share|floatformat:1 }}% of volume</span>{% endfor %}</td>
       </tr>
     {% empty %}
-      <tr><td colspan="14">No stock passed the accumulation/distribution gates in this window{% if ad_q %} for “{{ ad_q }}”{% endif %} — or broker summaries are not stored yet. Nothing is invented to fill this table.</td></tr>
+      <tr><td class="bz-ad-empty" colspan="14">No eligible stock passed the accumulation/distribution gates in this window{% if ad_q %} for “{{ ad_q }}”{% endif %}. A stock also needs official traded-volume data and stored broker summaries to be ranked.</td></tr>
     {% endfor %}
+    </tbody>
   </table>
 </div>
 <p class="bz-disclaimer">Method: net is always recomputed as buy − sell (stored net is never trusted).

@@ -25,7 +25,7 @@ from .models import BrokerDailySummary, Company, DailyPrice, PrecomputedSnapshot
 from .scanner import is_ordinary_share
 
 AD_WINDOWS = (1, 5, 10, 20, 30)
-SNAPSHOT_KEY = "broker-accum-v2"
+SNAPSHOT_KEY = "broker-accum-v3"
 TOP_N = 40
 
 
@@ -126,7 +126,7 @@ def _classify(buy_conc, sell_conc, buy_pers, sell_pers, price_return):
     if buy_conc >= 15 and buy_conc >= sell_conc * 1.15 and buy_pers >= 50:
         strong = buy_conc >= 25 and buy_pers >= 70
         reasons.append(f"Top-3 buying brokers net-absorbed {buy_conc:.1f}% of "
-                       f"traded volume; top buyer net-bought on {buy_pers:.0f}% of days.")
+                       f"traded volume; the group net-bought on {buy_pers:.0f}% of market days.")
         if price_return is not None and price_return <= 2:
             reasons.append("Price has not run away yet — buying looks like "
                            "absorption, not chasing (effort vs result).")
@@ -139,7 +139,7 @@ def _classify(buy_conc, sell_conc, buy_pers, sell_pers, price_return):
     if sell_conc >= 15 and sell_conc >= buy_conc * 1.15 and sell_pers >= 50:
         strong = sell_conc >= 25 and sell_pers >= 70
         reasons.append(f"Top-3 selling brokers net-supplied {sell_conc:.1f}% of "
-                       f"traded volume; top seller net-sold on {sell_pers:.0f}% of days.")
+                       f"traded volume; the group net-sold on {sell_pers:.0f}% of market days.")
         if price_return is not None and price_return > 0:
             reasons.append("Price rose while supply came — classic distribution "
                            "into strength; demand is absorbing for now.")
@@ -214,15 +214,14 @@ def compute_window(days):
         if not company or not is_ordinary_share(company):
             continue
         broker_volume = sum(i["total_buy"] or 0 for i in items)
-        # Denominator is official traded volume (DailyPrice), not the
-        # broker-summary total; coverage flags incomplete summaries
-        # (e.g. a missing backfill day understates broker flow).
-        total_volume = official_volume.get(cid) or broker_volume
+        # Broker summaries can be incomplete. Using their own total as the
+        # denominator would inflate concentration when data is missing.
+        total_volume = official_volume.get(cid)
+        if not total_volume:
+            continue
         volume_coverage = (_pct(broker_volume, total_volume)
                            if total_volume else None)
-        volume_incomplete = (
-            not official_volume.get(cid) or volume_coverage is None
-            or volume_coverage < 95 or volume_coverage > 105)
+        volume_incomplete = volume_coverage is None or not 95 <= volume_coverage <= 105
         if total_volume < min_volume:
             continue
         ordered = sorted(items, key=lambda x: x["total_net"] or 0, reverse=True)
@@ -232,8 +231,12 @@ def compute_window(days):
             continue
         buy_conc = _pct(sum(i["total_net"] for i in buyers[:3]), total_volume)
         sell_conc = _pct(abs(sum(i["total_net"] for i in sellers[:3])), total_volume)
-        buy_pers = _pct(buyers[0]["positive_days"] or 0, len(dates)) if buyers else 0
-        sell_pers = _pct(sellers[0]["negative_days"] or 0, len(dates)) if sellers else 0
+        buy_group = _group_persistence(
+            cid, [i["broker__code"] for i in buyers[:3]], dates, "buy")
+        sell_group = _group_persistence(
+            cid, [i["broker__code"] for i in sellers[:3]], dates, "sell")
+        buy_pers = buy_group["percent"]
+        sell_pers = sell_group["percent"]
         price_return = None
         if cid in first_close and first_close[cid]:
             price_return = round((last_close[cid] / first_close[cid] - 1) * 100, 2)
@@ -325,10 +328,8 @@ def compute_window(days):
             "volume_coverage": volume_coverage,
             "volume_incomplete": volume_incomplete,
             "same_broker_both_sides": both_sides,
-            "buy_group_persistence": _group_persistence(
-                cid, [i["broker__code"] for i in buyers[:3]], dates, "buy"),
-            "sell_group_persistence": _group_persistence(
-                cid, [i["broker__code"] for i in sellers[:3]], dates, "sell"),
+            "buy_group_persistence": buy_group,
+            "sell_group_persistence": sell_group,
             "buy_concentration": buy_conc, "sell_concentration": sell_conc,
             "total_volume": total_volume,
             "price_return": price_return,
