@@ -599,7 +599,13 @@ def broker_zone(request):
     if ad_q:
         ad_rows = [r for r in ad_rows
                    if ad_q in r["symbol"] or ad_q in r["name"].upper()]
-    ad_rows = ad_rows[:40]
+    # Rank by the selected side's score: accumulation filter by the
+    # accumulation score, distribution by the distribution score,
+    # all/two-sided by each row's labelled selected-side score.
+    rank_key = {"accumulation": "accum_score",
+                "distribution": "distrib_score"}.get(ad_filter, "score")
+    ad_rows = sorted(ad_rows, key=lambda r: r.get(rank_key) or 0,
+                     reverse=True)[:40]
     return render(request, "market/broker_zone.html", {
         "days": days, "windows": WINDOWS, "symbol": symbol,
         "companies": companies, "selected": selected, "analysis": analysis,

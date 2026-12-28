@@ -80,6 +80,12 @@
 .bz-badge.positive{background:#14532d;color:#bbf7d0}
 .bz-badge.negative{background:#7f1d1d;color:#fecaca}
 .bz-badge.warning{background:#713f12;color:#fde68a}
+.bz-score-side{display:block;font-size:11px;font-weight:800;margin-top:3px;white-space:nowrap}
+.bz-score-side.positive{color:#4ade80}.bz-score-side.negative{color:#f87171}
+.bz-score-parts{display:block;color:var(--muted);font-size:11px;white-space:nowrap;margin-top:2px}
+.bz-dual{display:block;white-space:nowrap}.bz-dual+.bz-dual{margin-top:6px;padding-top:6px;border-top:1px dashed rgba(148,163,184,.35)}
+.bz-dual small{display:block;color:var(--muted);font-size:11px;font-weight:400;white-space:normal}
+.bz-coverage{display:block;color:#fbbf24;font-size:11px;font-weight:700;white-space:nowrap;margin-top:2px}
 .bz-method li{margin-bottom:6px}
 .bz-method strong{color:var(--text)}
 .bz-details{border:1px solid var(--border);border-radius:18px;background:var(--panel2);padding:6px 22px 14px;margin-top:34px}
@@ -689,33 +695,60 @@
 </form>
 <div class="bz-table-wrap">
   <table>
-    <tr><th>#</th><th>Stock</th><th>Verdict</th><th>Score</th><th>Top broker (clients of)</th><th>Net qty</th><th>Accum %</th><th>Avg rate</th><th>Buy / Sell conc.</th><th>Persistence</th><th>Price {{ ad_days }}D</th><th>Volume</th><th>Vol vs prior</th><th>Action</th></tr>
+    <tr><th>#</th><th>Stock</th><th>Verdict</th><th>Score (labelled by side)</th><th>Top broker (clients of)</th><th>Net qty</th><th>Accum %</th><th>Avg rate</th><th>Buy / Sell conc.</th><th>Persistence</th><th>Price {{ ad_days }}D</th><th>Volume</th><th>Vol vs prior</th><th>Action</th></tr>
     {% for row in ad_rows %}
       <tr>
         <td>{{ forloop.counter }}</td>
         <td class="bz-broker-cell"><a href="?symbol={{ row.symbol|urlencode }}&amp;days={{ ad_days }}">{{ row.symbol }}</a><span>{{ row.name }}{% if row.sector %} · {{ row.sector }}{% endif %}</span></td>
         <td><span class="bz-badge {{ row.tone }}">{{ row.label }}</span></td>
-        <td><span class="score">{{ row.score|floatformat:1 }}</span></td>
-        <td>{% if row.tone == 'negative' and row.top_seller %}<a href="{% url 'broker_detail' row.top_seller.code %}">{{ row.top_seller.code }}</a><span class="bz-broker-cell"><span>{{ row.top_seller.name }}</span></span>{% elif row.top_buyer %}<a href="{% url 'broker_detail' row.top_buyer.code %}">{{ row.top_buyer.code }}</a><span class="bz-broker-cell"><span>{{ row.top_buyer.name }}</span></span>{% else %}—{% endif %}</td>
-        <td>{% if row.tone == 'negative' and row.top_seller %}<span class="invalid">{{ row.top_seller.net|intcomma }}</span>{% elif row.top_buyer %}<span class="valid">+{{ row.top_buyer.net|intcomma }}</span>{% else %}—{% endif %}</td>
-        <td>{% if row.tone == 'negative' and row.top_seller %}{{ row.top_seller.accum_percent|floatformat:1 }}%{% elif row.top_buyer %}{{ row.top_buyer.accum_percent|floatformat:1 }}%{% else %}—{% endif %}</td>
-        <td>{% if row.tone == 'negative' and row.top_seller and row.top_seller.avg_price %}Rs. {{ row.top_seller.avg_price|floatformat:2 }}{% elif row.top_buyer and row.top_buyer.avg_price %}Rs. {{ row.top_buyer.avg_price|floatformat:2 }}{% else %}—{% endif %}</td>
+        <td title="Score = C concentration (max 45) + P persistence (max 35) + D dominance (0/10) + T price context (0-10, scaled by move size; missing price = 0). {{ row.score_parts.t_label }}.">
+          <span class="score">{{ row.score|floatformat:1 }}</span>
+          <span class="bz-score-side {% if row.score_side == 'accumulation' %}positive{% else %}negative{% endif %}">{{ row.score_label }}</span>
+          <span class="bz-score-parts">C {{ row.score_parts.c|floatformat:1 }} + P {{ row.score_parts.p|floatformat:1 }} + D {{ row.score_parts.d }} + T {{ row.score_parts.t|floatformat:1 }}{% if row.score_parts.capped %} (capped &lt;5 days){% endif %}</span>
+          <span class="bz-score-parts">{{ row.score_parts.t_label }}</span>
+          <span class="bz-score-parts">Accumulation score {{ row.accum_score|floatformat:1 }} · Distribution score {{ row.distrib_score|floatformat:1 }}</span>
+        </td>
+        <td>{% if row.tone == 'warning' %}
+            {% if row.top_buyer %}<span class="bz-dual">Top buyer: <a href="{% url 'broker_detail' row.top_buyer.code %}">{{ row.top_buyer.code }}</a><small>{{ row.top_buyer.name }}</small></span>{% endif %}
+            {% if row.top_seller %}<span class="bz-dual">Top seller: <a href="{% url 'broker_detail' row.top_seller.code %}">{{ row.top_seller.code }}</a><small>{{ row.top_seller.name }}</small></span>{% endif %}
+          {% elif row.tone == 'negative' and row.top_seller %}<a href="{% url 'broker_detail' row.top_seller.code %}">{{ row.top_seller.code }}</a><span class="bz-broker-cell"><span>{{ row.top_seller.name }}</span></span>{% elif row.top_buyer %}<a href="{% url 'broker_detail' row.top_buyer.code %}">{{ row.top_buyer.code }}</a><span class="bz-broker-cell"><span>{{ row.top_buyer.name }}</span></span>{% else %}—{% endif %}</td>
+        <td>{% if row.tone == 'warning' %}
+            {% if row.top_buyer %}<span class="bz-dual valid">+{{ row.top_buyer.net|intcomma }}<small>top buyer net</small></span>{% endif %}
+            {% if row.top_seller %}<span class="bz-dual invalid">{{ row.top_seller.net|intcomma }}<small>top seller net</small></span>{% endif %}
+          {% elif row.tone == 'negative' and row.top_seller %}<span class="invalid">{{ row.top_seller.net|intcomma }}</span>{% elif row.top_buyer %}<span class="valid">+{{ row.top_buyer.net|intcomma }}</span>{% else %}—{% endif %}</td>
+        <td>{% if row.tone == 'warning' %}
+            {% if row.top_buyer %}<span class="bz-dual">{{ row.top_buyer.accum_percent|floatformat:1 }}%<small>buyer accum %</small></span>{% endif %}
+            {% if row.top_seller %}<span class="bz-dual">{{ row.top_seller.accum_percent|floatformat:1 }}%<small>seller accum %</small></span>{% endif %}
+          {% elif row.tone == 'negative' and row.top_seller %}{{ row.top_seller.accum_percent|floatformat:1 }}%{% elif row.top_buyer %}{{ row.top_buyer.accum_percent|floatformat:1 }}%{% else %}—{% endif %}</td>
+        <td>{% if row.tone == 'warning' %}
+            {% if row.top_buyer and row.top_buyer.avg_price %}<span class="bz-dual">Rs. {{ row.top_buyer.avg_price|floatformat:2 }}<small>buyer avg rate</small></span>{% endif %}
+            {% if row.top_seller and row.top_seller.avg_price %}<span class="bz-dual">Rs. {{ row.top_seller.avg_price|floatformat:2 }}<small>seller avg rate</small></span>{% endif %}
+          {% elif row.tone == 'negative' and row.top_seller and row.top_seller.avg_price %}Rs. {{ row.top_seller.avg_price|floatformat:2 }}{% elif row.top_buyer and row.top_buyer.avg_price %}Rs. {{ row.top_buyer.avg_price|floatformat:2 }}{% else %}—{% endif %}</td>
         <td><span class="valid">{{ row.buy_concentration|floatformat:1 }}%</span> / <span class="invalid">{{ row.sell_concentration|floatformat:1 }}%</span></td>
-        <td>{% if row.tone == 'negative' and row.top_seller %}{{ row.top_seller.active_days }}/{{ ad.days_available }} ({{ row.top_seller.persistence|floatformat:0 }}%){% elif row.top_buyer %}{{ row.top_buyer.active_days }}/{{ ad.days_available }} ({{ row.top_buyer.persistence|floatformat:0 }}%){% else %}—{% endif %}</td>
+        <td>{% if row.tone == 'warning' %}
+            {% if row.top_buyer %}<span class="bz-dual">{{ row.top_buyer.net_days }} net / {{ row.top_buyer.traded_days }} traded / {{ row.top_buyer.market_days }} market days ({{ row.top_buyer.persistence|floatformat:0 }}%)<small>top buyer · top-3 buyers together net-buy {{ row.buy_group_persistence.net_days }}/{{ row.buy_group_persistence.market_days }} days</small></span>{% endif %}
+            {% if row.top_seller %}<span class="bz-dual">{{ row.top_seller.net_days }} net / {{ row.top_seller.traded_days }} traded / {{ row.top_seller.market_days }} market days ({{ row.top_seller.persistence|floatformat:0 }}%)<small>top seller · top-3 sellers together net-sell {{ row.sell_group_persistence.net_days }}/{{ row.sell_group_persistence.market_days }} days</small></span>{% endif %}
+          {% elif row.tone == 'negative' and row.top_seller %}{{ row.top_seller.net_days }} net / {{ row.top_seller.traded_days }} traded / {{ row.top_seller.market_days }} market days ({{ row.top_seller.persistence|floatformat:0 }}%)<span class="bz-broker-cell"><span>top-3 sellers together net-sell {{ row.sell_group_persistence.net_days }}/{{ row.sell_group_persistence.market_days }} days</span></span>{% elif row.top_buyer %}{{ row.top_buyer.net_days }} net / {{ row.top_buyer.traded_days }} traded / {{ row.top_buyer.market_days }} market days ({{ row.top_buyer.persistence|floatformat:0 }}%)<span class="bz-broker-cell"><span>top-3 buyers together net-buy {{ row.buy_group_persistence.net_days }}/{{ row.buy_group_persistence.market_days }} days</span></span>{% else %}—{% endif %}</td>
         <td>{% if row.price_return is not None %}<span class="{% if row.price_return > 0 %}valid{% elif row.price_return < 0 %}invalid{% endif %}">{% if row.price_return > 0 %}+{% endif %}{{ row.price_return|floatformat:2 }}%</span>{% if row.latest_close %}<span class="bz-broker-cell"><span>Rs. {{ row.latest_close|floatformat:2 }}</span></span>{% endif %}{% else %}—{% endif %}</td>
-        <td>{{ row.total_volume|intcomma }}</td>
+        <td>{{ row.total_volume|intcomma }}{% if row.volume_incomplete %}<span class="bz-coverage">⚠ broker coverage {{ row.volume_coverage|floatformat:1 }}% of official volume — incomplete</span>{% endif %}</td>
         <td>{% if row.volume_ratio %}{{ row.volume_ratio|floatformat:2 }}x{% else %}—{% endif %}</td>
-        <td class="bz-wrap-cell">{{ row.action }}<span class="bz-broker-cell"><span>{{ row.reasons|join:" " }}</span></span></td>
+        <td class="bz-wrap-cell">{{ row.action }}<span class="bz-broker-cell"><span>{{ row.reasons|join:" " }}</span></span>{% for b in row.same_broker_both_sides %}<span class="bz-coverage">Same broker both sides: {{ b.code }} buy {{ b.buy_share|floatformat:1 }}% / sell {{ b.sell_share|floatformat:1 }}% of volume</span>{% endfor %}</td>
       </tr>
     {% empty %}
       <tr><td colspan="14">No stock passed the accumulation/distribution gates in this window{% if ad_q %} for “{{ ad_q }}”{% endif %} — or broker summaries are not stored yet. Nothing is invented to fill this table.</td></tr>
     {% endfor %}
   </table>
 </div>
-<p class="bz-disclaimer">Method: top-3 broker net concentration vs traded volume + top-broker persistence
-  (net-buy/sell days) + buy/sell dominance + price direction, score 0–100, capped when fewer than
-  5 summary days exist. Accum % = |net| ÷ that broker's bought (or sold) quantity; avg rate = amount ÷ quantity.
-  Ordinary shares only. This is a watchlist ranking, not a buy/sell signal.</p>
+<p class="bz-disclaimer">Method: net is always recomputed as buy − sell (stored net is never trusted).
+  Concentration = top-3 broker net ÷ <strong>official traded volume</strong>; rows flag when broker-summary
+  coverage of official volume is incomplete. Score (0–100, capped under 5 days) = C concentration
+  min(45, conc% × 1.5) + P persistence × 0.35 + D dominance 0/10 + T price context 0–10 scaled by
+  move size — absorption / markup / distribution into strength / weakness; missing price data earns
+  no T points. Accumulation and distribution scores are calculated separately and both are shown,
+  labelled; ranking uses the selected side's score. Persistence shows net days / traded days / market
+  days for the top broker plus top-3 group persistence. Accum % = |net| ÷ that broker's bought (or
+  sold) quantity; avg rate = amount ÷ quantity. Ordinary shares only. Watchlist ranking, not a
+  buy/sell signal.</p>
 
 <details class="bz-details">
   <summary>Market-wide broker flow (secondary context)</summary>

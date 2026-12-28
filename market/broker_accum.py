@@ -18,24 +18,98 @@ PrecomputedSnapshot; the page reads one JSON row.
 
 from collections import defaultdict
 
-from django.db.models import Avg, Count, Q, Sum
+from django.db.models import Avg, Count, F, Q, Sum
 
 from .broker_zone import _pct, _summary_fingerprint, available_broker_dates
 from .models import BrokerDailySummary, Company, DailyPrice, PrecomputedSnapshot
 from .scanner import is_ordinary_share
 
 AD_WINDOWS = (1, 5, 10, 20, 30)
-SNAPSHOT_KEY = "broker-accum-v1"
+SNAPSHOT_KEY = "broker-accum-v2"
 TOP_N = 40
 
 
-def _score(conc, persistence, dominance, price_ok, days_available):
-    score = min(45, conc * 1.5) + persistence * 0.35
-    score += 10 if dominance else 0
-    score += 10 if price_ok else 0
-    if days_available < 5:
-        score = min(score, 45)
-    return round(score, 1)
+def _price_context(side, price_return):
+    """Price-context points T (0-10); magnitude matters, missing = 0.
+
+    Accumulation: flat price under concentrated buying = absorption
+    (full points); a moderate rise = markup (points taper as the move
+    extends); price falling despite buying = weakness/supply overhead.
+    Distribution: selling into a rising price = distribution into
+    strength; price falling with the selling = weakness confirmed;
+    very extended moves either way taper (already priced / absorbed).
+    """
+    if price_return is None:
+        return 0, "Price data missing — no price points"
+    r = price_return
+    if side == "accumulation":
+        if -2 <= r <= 2:
+            return 10, "Absorption — buying without price running away"
+        if 2 < r <= 10:
+            return round(10 - (r - 2) * 0.5, 1), "Markup — price confirming buying"
+        if r > 10:
+            return round(max(0, 6 - (r - 10) * 0.3), 1), \
+                "Extended markup — chasing risk"
+        if r >= -10:
+            return round(max(0, 10 - (abs(r) - 2) * 1.0), 1), \
+                "Weakness — price falling despite buying"
+        return 0, "Weakness — price falling despite buying"
+    if 0 < r <= 5:
+        return 10, "Distribution into strength — selling into rising price"
+    if 5 < r <= 15:
+        return round(10 - (r - 5) * 0.5, 1), \
+            "Distribution into strength — selling into rising price"
+    if r > 15:
+        return round(max(0, 5 - (r - 15) * 0.25), 1), \
+            "Demand absorbing supply — price still rising strongly"
+    if -2 <= r <= 0:
+        return 7, "Flat price — supply absorbed for now"
+    if r >= -10:
+        return round(min(10, 7 + (abs(r) - 2) * 0.375), 1), \
+            "Weakness confirmed — price falling with selling"
+    return round(max(0, 10 - (abs(r) - 10) * 0.5), 1), \
+        "Extended decline — much selling already priced"
+
+
+def _score_parts(conc, persistence, dominance, side, price_return,
+                 days_available):
+    """Exact C/P/D/T components; T is scaled price context, not binary."""
+    t_points, t_label = _price_context(side, price_return)
+    parts = {
+        "c": round(min(45, conc * 1.5), 1),
+        "p": round(persistence * 0.35, 1),
+        "d": 10 if dominance else 0,
+        "t": t_points,
+        "t_label": t_label,
+        "capped": days_available < 5,
+    }
+    total = parts["c"] + persistence * 0.35 + parts["d"] + parts["t"]
+    if parts["capped"]:
+        total = min(total, 45)
+    parts["total"] = round(total, 1)
+    return parts
+
+
+def _score(conc, persistence, dominance, side, price_return, days_available):
+    return _score_parts(conc, persistence, dominance, side, price_return,
+                        days_available)["total"]
+
+
+def _group_persistence(company_id, broker_codes, dates, side):
+    """Days the top-3 group together was net buying (or net selling)."""
+    if not broker_codes:
+        return {"net_days": 0, "market_days": len(dates), "percent": 0}
+    daily = (BrokerDailySummary.objects.filter(
+        company_id=company_id, broker__code__in=broker_codes,
+        date__gte=dates[0], date__lte=dates[-1])
+        .values("date")
+        .annotate(net=Sum(F("buy_quantity") - F("sell_quantity"))))
+    if side == "buy":
+        net_days = sum(1 for d in daily if (d["net"] or 0) > 0)
+    else:
+        net_days = sum(1 for d in daily if (d["net"] or 0) < 0)
+    return {"net_days": net_days, "market_days": len(dates),
+            "percent": _pct(net_days, len(dates))}
 
 
 def _classify(buy_conc, sell_conc, buy_pers, sell_pers, price_return):
@@ -89,11 +163,18 @@ def compute_window(days):
         BrokerDailySummary.objects.filter(date__gte=dates[0], date__lte=dates[-1])
         .values("company_id", "broker__code", "broker__name")
         .order_by()
+        # Net is always recomputed as buy - sell; the stored
+        # net_quantity column is never trusted.
         .annotate(total_buy=Sum("buy_quantity"), total_sell=Sum("sell_quantity"),
-                  total_net=Sum("net_quantity"),
+                  total_net=Sum(F("buy_quantity") - F("sell_quantity")),
                   buy_amount=Sum("buy_amount"), sell_amount=Sum("sell_amount"),
-                  positive_days=Count("id", filter=Q(net_quantity__gt=0)),
-                  negative_days=Count("id", filter=Q(net_quantity__lt=0)))
+                  positive_days=Count(
+                      "id", filter=Q(buy_quantity__gt=F("sell_quantity"))),
+                  negative_days=Count(
+                      "id", filter=Q(buy_quantity__lt=F("sell_quantity"))),
+                  traded_days=Count(
+                      "id", filter=Q(buy_quantity__gt=0) |
+                      Q(sell_quantity__gt=0)))
     )
     by_company = defaultdict(list)
     for row in agg_rows:
@@ -110,6 +191,10 @@ def compute_window(days):
     win_avg = {r["company_id"]: float(r["a"] or 0) for r in
                DailyPrice.objects.filter(date__gte=dates[0], date__lte=dates[-1])
                .values("company_id").annotate(a=Avg("volume"))}
+    official_volume = {r["company_id"]: int(r["v"] or 0) for r in
+                       DailyPrice.objects.filter(
+                           date__gte=dates[0], date__lte=dates[-1])
+                       .values("company_id").annotate(v=Sum("volume"))}
     prior_avg = {}
     prior_rows = (DailyPrice.objects.filter(date__lt=dates[0])
                   .order_by("company_id", "-date")
@@ -128,7 +213,16 @@ def compute_window(days):
         company = companies.get(cid)
         if not company or not is_ordinary_share(company):
             continue
-        total_volume = sum(i["total_buy"] or 0 for i in items)
+        broker_volume = sum(i["total_buy"] or 0 for i in items)
+        # Denominator is official traded volume (DailyPrice), not the
+        # broker-summary total; coverage flags incomplete summaries
+        # (e.g. a missing backfill day understates broker flow).
+        total_volume = official_volume.get(cid) or broker_volume
+        volume_coverage = (_pct(broker_volume, total_volume)
+                           if total_volume else None)
+        volume_incomplete = (
+            not official_volume.get(cid) or volume_coverage is None
+            or volume_coverage < 95 or volume_coverage > 105)
         if total_volume < min_volume:
             continue
         ordered = sorted(items, key=lambda x: x["total_net"] or 0, reverse=True)
@@ -147,12 +241,46 @@ def compute_window(days):
             buy_conc, sell_conc, buy_pers, sell_pers, price_return)
         if tone == "neutral":
             continue  # ranking shows only meaningful flow
-        accum_score = _score(buy_conc, buy_pers, buy_conc > sell_conc,
-                             (price_return or 0) > 0, len(dates))
-        distrib_score = _score(sell_conc, sell_pers, sell_conc > buy_conc,
-                               (price_return or 0) < 0, len(dates))
-        score = accum_score if tone == "positive" else (
-            distrib_score if tone == "negative" else max(accum_score, distrib_score))
+        accum_parts = _score_parts(buy_conc, buy_pers, buy_conc > sell_conc,
+                                   "accumulation", price_return, len(dates))
+        distrib_parts = _score_parts(sell_conc, sell_pers,
+                                     sell_conc > buy_conc, "distribution",
+                                     price_return, len(dates))
+        accum_score = accum_parts["total"]
+        distrib_score = distrib_parts["total"]
+        if tone == "positive":
+            score_side = "accumulation"
+        elif tone == "negative":
+            score_side = "distribution"
+        else:  # two-sided: selected side is the stronger score, labelled
+            score_side = ("accumulation" if accum_score >= distrib_score
+                          else "distribution")
+        score = accum_score if score_side == "accumulation" else distrib_score
+        score_parts = (accum_parts if score_side == "accumulation"
+                       else distrib_parts)
+        # Same broker firm large on BOTH sides (gross buy and gross sell
+        # each >=10% of official volume): rotation / two-way client flow,
+        # possible cross activity — flag it, never call it proof.
+        both_sides = [{
+            "code": i["broker__code"], "name": i["broker__name"] or "",
+            "buy": i["total_buy"] or 0, "sell": i["total_sell"] or 0,
+            "buy_share": _pct(i["total_buy"] or 0, total_volume),
+            "sell_share": _pct(i["total_sell"] or 0, total_volume),
+        } for i in items
+            if _pct(i["total_buy"] or 0, total_volume) >= 10
+            and _pct(i["total_sell"] or 0, total_volume) >= 10]
+        if both_sides:
+            codes = ", ".join(str(b["code"]) for b in both_sides)
+            reasons.append(
+                f"Broker {codes} is large on both sides (gross buy and "
+                "gross sell each at least 10% of volume) — two-way client "
+                "flow / rotation; verify contracts before trusting the net.")
+        if volume_incomplete:
+            reasons.append(
+                "Broker-summary coverage is incomplete vs official volume "
+                f"({volume_coverage:.1f}%); concentration may be understated."
+                if volume_coverage is not None else
+                "Official volume missing; concentration uses broker volume.")
 
         def broker_payload(item, side):
             if not item:
@@ -173,6 +301,10 @@ def compute_window(days):
                      else item["negative_days"]) or 0, len(dates)),
                 "active_days": (item["positive_days"] if side == "buy"
                                 else item["negative_days"]) or 0,
+                "net_days": (item["positive_days"] if side == "buy"
+                             else item["negative_days"]) or 0,
+                "traded_days": item.get("traded_days") or 0,
+                "market_days": len(dates),
             }
 
         vol_ratio = None
@@ -183,7 +315,20 @@ def compute_window(days):
             "sector": company.sector or "",
             "label": label, "tone": tone, "action": action,
             "reasons": reasons, "score": score,
+            "score_side": score_side,
+            "score_label": ("Accumulation score" if score_side == "accumulation"
+                            else "Distribution score"),
+            "score_parts": score_parts,
+            "accum_parts": accum_parts, "distrib_parts": distrib_parts,
             "accum_score": accum_score, "distrib_score": distrib_score,
+            "broker_volume": broker_volume,
+            "volume_coverage": volume_coverage,
+            "volume_incomplete": volume_incomplete,
+            "same_broker_both_sides": both_sides,
+            "buy_group_persistence": _group_persistence(
+                cid, [i["broker__code"] for i in buyers[:3]], dates, "buy"),
+            "sell_group_persistence": _group_persistence(
+                cid, [i["broker__code"] for i in sellers[:3]], dates, "sell"),
             "buy_concentration": buy_conc, "sell_concentration": sell_conc,
             "total_volume": total_volume,
             "price_return": price_return,
