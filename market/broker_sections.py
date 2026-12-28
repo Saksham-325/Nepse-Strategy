@@ -23,8 +23,9 @@ from .models import BrokerDailySummary, Company, DailyPrice, PrecomputedSnapshot
 from .scanner import is_ordinary_share
 
 WINDOWS = (1, 5, 10, 20, 30)
+FAVORITE_WINDOWS = (1, 5, 10, 20, 30, 60, 90, 180, 360)
 DEFAULT_WINDOW = 20
-SNAPSHOT_KEY = "broker-sections-v3"  # v3: favourite grouped by company
+SNAPSHOT_KEY = "broker-sections-v4"  # v4: favourite broker-first Top 5
 
 
 def _price_context(cid, dates):
@@ -42,6 +43,134 @@ def _price_context(cid, dates):
             seen = True
     ret = round((factor - 1) * 100, 2) if seen else None
     return close, ret, official
+
+
+
+def _favorite_brokers(pairs, market_days):
+    """Broker-first favourite: one row per broker, its Top 5 stocks.
+
+    A stock is a broker favourite candidate only when that broker's
+    clients NET-BOUGHT it in the window (net = buy - sell > 0, stored
+    net ignored). Ranking and the headline percentage use net-buy
+    VALUE (buy amount - sell amount), not quantity, so a cheap stock
+    cannot outrank a large rupee commitment just on kitta count:
+        share % = stock net-buy value / broker total net-buy value
+                  (summed over all stocks the broker net-bought) x 100
+    Quantity share is shown too. Avg buy price = buy amount / buy qty.
+    """
+    by_broker = defaultdict(list)
+    for p in pairs:
+        by_broker[p["broker"]].append(p)
+    rows = []
+    for broker, items in by_broker.items():
+        bought = []
+        for p in items:
+            if p["net"] <= 0:
+                continue
+            net_value = p["buy_amount"] - p["sell_amount"]
+            if net_value <= 0:  # fall back to qty x avg buy price
+                net_value = p["net"] * (p["avg_buy"] or p["close"] or 0)
+            if net_value <= 0:
+                continue
+            bought.append({**p, "net_value": round(net_value, 2)})
+        if not bought:
+            continue
+        total_value = sum(x["net_value"] for x in bought)
+        total_qty = sum(x["net"] for x in bought)
+        bought.sort(key=lambda x: x["net_value"], reverse=True)
+        top5 = []
+        for rank, x in enumerate(bought[:5], 1):
+            top5.append({
+                "rank": rank, "symbol": x["symbol"], "name": x["name"],
+                "sector": x["sector"], "close": x["close"],
+                "price_return": x["price_return"],
+                "net": x["net"], "net_value": x["net_value"],
+                "share_pct": _pct(x["net_value"], total_value),
+                "qty_share_pct": _pct(x["net"], total_qty),
+                "avg_buy": x["avg_buy"],
+                "official_volume": x["official_volume"],
+                "volume_share": x["share"],
+                "buy_days": x["buy_days"], "market_days": market_days,
+                "coverage": x["coverage"],
+                "coverage_incomplete": x["coverage_incomplete"],
+            })
+        first = items[0]
+        rows.append({
+            "broker": broker, "broker_name": first["broker_name"],
+            "top5": top5,
+            "top_symbol": top5[0]["symbol"],
+            "stocks_net_bought": len(bought),
+            "total_net_value": round(total_value, 2),
+            "total_net_qty": total_qty,
+            "top5_share_pct": _pct(
+                sum(x["net_value"] for x in top5), total_value),
+            # search helpers
+            "symbol": " ".join(x["symbol"] for x in top5),
+            "name": " ".join(x["name"] for x in top5),
+        })
+    rows.sort(key=lambda x: x["total_net_value"], reverse=True)
+    return rows
+
+
+def compute_favorite_window(days):
+    """Favourite-only window (up to 360D) without recomputing the
+    heatmap/BO sections, which stay on the standard windows."""
+    dates = available_broker_dates(limit=max(days, 1))
+    if not dates:
+        return {"days": days, "days_available": 0, "latest_date": None,
+                "from_date": None, "favorite": [], "counts": {}}
+    # Reuse compute_window's verified pair building via a light path:
+    # aggregate exactly as compute_window does.
+    agg = (BrokerDailySummary.objects.filter(
+        date__gte=dates[0], date__lte=dates[-1])
+        .values("company_id", "broker__code", "broker__name")
+        .order_by()
+        .annotate(buy=Sum("buy_quantity"), sell=Sum("sell_quantity"),
+                  net=Sum(F("buy_quantity") - F("sell_quantity")),
+                  buy_amt=Sum("buy_amount"), sell_amt=Sum("sell_amount"),
+                  buy_days=Count("id", filter=Q(
+                      buy_quantity__gt=F("sell_quantity")))))
+    companies = {c.id: c for c in Company.objects.filter(is_active=True)}
+    ctx, pairs, by_company = {}, [], defaultdict(list)
+    for r in agg:
+        comp = companies.get(r["company_id"])
+        if not comp or not is_ordinary_share(comp):
+            continue
+        if comp.id not in ctx:
+            ctx[comp.id] = _price_context(comp.id, dates)
+        close, ret, official = ctx[comp.id]
+        if not official:
+            continue
+        buy, sell, net = r["buy"] or 0, r["sell"] or 0, r["net"] or 0
+        pair = {
+            "symbol": comp.symbol, "name": comp.name,
+            "sector": comp.sector or "",
+            "broker": r["broker__code"],
+            "broker_name": r["broker__name"] or "",
+            "buy": buy, "sell": sell, "net": net,
+            "buy_amount": float(r["buy_amt"] or 0),
+            "sell_amount": float(r["sell_amt"] or 0),
+            "share": _pct(net, official),
+            "avg_buy": round(float(r["buy_amt"] or 0) / buy, 2)
+            if buy else None,
+            "buy_days": r["buy_days"] or 0,
+            "close": close, "price_return": ret,
+            "official_volume": official,
+        }
+        pairs.append(pair)
+        by_company[comp.id].append(pair)
+    for items in by_company.values():
+        cov = _pct(sum(i["buy"] for i in items),
+                   items[0]["official_volume"])
+        for i in items:
+            i["coverage"] = cov
+            i["coverage_incomplete"] = cov < 95 or cov > 105
+    favorite = _favorite_brokers(pairs, len(dates))
+    return {"days": days, "days_available": len(dates),
+            "latest_date": dates[-1].isoformat(),
+            "from_date": dates[0].isoformat(),
+            "favorite": favorite,
+            "counts": {"favorite_brokers": len(favorite)}}
 
 
 def compute_window(days):
@@ -83,6 +212,8 @@ def compute_window(days):
             "sector": comp.sector or "",
             "broker": r["broker__code"], "broker_name": r["broker__name"] or "",
             "buy": buy, "sell": sell, "net": net,
+            "buy_amount": float(r["buy_amt"] or 0),
+            "sell_amount": float(r["sell_amt"] or 0),
             "net_label": "Net Buy" if net >= 0 else "Net Sell",
             "net_abs": abs(net),
             "share": _pct(net, official),
@@ -103,54 +234,8 @@ def compute_window(days):
         for i in items:
             i["coverage"] = cov
             i["coverage_incomplete"] = cov < 95 or cov > 105
-    # --- Broker Favourite: persistent net buying, meaningful share ---
-    favorite = []
-    for p in pairs:
-        if p["net"] <= 0 or p["share"] < 2:
-            continue
-        if len(dates) >= 5 and p["persistence"] < 50:
-            continue
-        score = round(min(45, p["share"] * 1.5)
-                      + p["persistence"] * 0.35
-                      + (10 if p["share"] >= 10 else 5 if p["share"] >= 5 else 0)
-                      + (10 if (p["price_return"] or 0) >= -2 else 0), 1)
-        if len(dates) < 5:
-            score = min(score, 45)
-        favorite.append({**p, "score": score,
-                         "label": "Strong Favourite" if score >= 70
-                         and len(dates) >= 5 else "Favourite Watch"})
-    favorite.sort(key=lambda x: x["score"], reverse=True)
-    # Group pairs into ONE row per company: DOLTI appears once, with every
-    # interested broker listed separately (own net buy + avg buy price).
-    grouped = {}
-    for p in favorite:
-        g = grouped.setdefault(p["symbol"], {
-            "symbol": p["symbol"], "name": p["name"], "sector": p["sector"],
-            "close": p["close"], "price_return": p["price_return"],
-            "coverage": p["coverage"],
-            "coverage_incomplete": p["coverage_incomplete"],
-            "official_volume": p["official_volume"],
-            "market_days": p["market_days"], "brokers": [],
-            "net": 0, "share": 0.0, "score": 0, "persistence": 0})
-        g["brokers"].append({k: p[k] for k in (
-            "broker", "broker_name", "net", "share", "avg_buy", "score",
-            "label", "persistence", "buy_days", "market_days")})
-        g["net"] += p["net"]
-        g["share"] = round(g["share"] + p["share"], 2)
-        g["score"] = max(g["score"], p["score"])
-        g["persistence"] = max(g["persistence"], p["persistence"])
-    favorite_pairs = favorite
-    favorite = []
-    for g in grouped.values():
-        g["brokers"].sort(key=lambda x: x["score"], reverse=True)
-        g["broker_count"] = len(g["brokers"])
-        # Compatibility fields so search/sort keep working unchanged.
-        g["broker"] = ", ".join(str(b["broker"]) for b in g["brokers"])
-        g["broker_name"] = ", ".join(b["broker_name"] for b in g["brokers"])
-        g["label"] = ("Strong Favourite" if g["score"] >= 70
-                      and len(dates) >= 5 else "Favourite Watch")
-        favorite.append(g)
-    favorite.sort(key=lambda x: x["score"], reverse=True)
+    # --- Broker Favourite: broker-first Top 5 (see helper below) ---
+    favorite = _favorite_brokers(pairs, len(dates))
     # --- Heatmap: broker-level net heat across all ordinary stocks ---
     daily = (BrokerDailySummary.objects.filter(
         date__gte=dates[0], date__lte=dates[-1])
@@ -231,20 +316,9 @@ def compute_window(days):
             "score": round(min(100, max(buyer["share"], -seller["share"]) * 2), 1),
         })
     bo.sort(key=lambda x: x["score"], reverse=True)
-    # Favourite rows are BROKER-STOCK PAIRS, not companies: one company
-    # (e.g. DOLTI) appears once per qualifying broker, so the pair count
-    # can be in the thousands while distinct companies are far fewer.
-    strong = [r for r in favorite if r["label"] == "Strong Favourite"]
-    strong_pairs = [r for r in favorite_pairs
-                    if r["label"] == "Strong Favourite"]
     counts = {
-        "favorite": len(favorite),  # companies (one row each)
-        "favorite_pairs": len(favorite_pairs),
-        "favorite_companies": len(favorite),
-        "favorite_brokers": len({r["broker"] for r in favorite_pairs}),
-        "favorite_strong": len(strong),
-        "favorite_strong_pairs": len(strong_pairs),
-        "favorite_strong_companies": len(strong),
+        "favorite": len(favorite),  # brokers shown (one card each)
+        "favorite_brokers": len(favorite),
         "heatmap": len(heatmap),
         "buying_heat": sum(1 for r in heatmap if r["side"] == "buying"),
         "selling_heat": sum(1 for r in heatmap if r["side"] == "selling"),
@@ -260,7 +334,18 @@ def compute_window(days):
 
 
 def compute_all():
-    return {"windows": {str(d): compute_window(d) for d in WINDOWS}}
+    windows = {str(d): compute_window(d) for d in WINDOWS}
+    favorite_windows = {}
+    for d in FAVORITE_WINDOWS:
+        favorite_windows[str(d)] = (
+            {"days": d,
+             "days_available": windows[str(d)]["days_available"],
+             "latest_date": windows[str(d)]["latest_date"],
+             "from_date": windows[str(d)]["from_date"],
+             "favorite": windows[str(d)]["favorite"],
+             "counts": windows[str(d)]["counts"]}
+            if str(d) in windows else compute_favorite_window(d))
+    return {"windows": windows, "favorite_windows": favorite_windows}
 
 
 def precompute_broker_sections():

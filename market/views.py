@@ -18,6 +18,7 @@ from .broker import (
 )
 from .broker_accum import AD_WINDOWS, load_broker_accum
 from .broker_sections import DEFAULT_WINDOW as BS_DEFAULT
+from .broker_sections import FAVORITE_WINDOWS as FAV_WINDOWS
 from .broker_sections import WINDOWS as BS_WINDOWS
 from .broker_sections import load_broker_sections
 from .broker_agent import broker_agent_analysis
@@ -755,13 +756,44 @@ def broker_heatmap(request):
 
 
 def broker_favorite(request):
-    ctx = _broker_section(
-        request, "favorite",
-        {"strong": lambda r: r["label"] == "Strong Favourite"},
-        {"score": lambda r: r["score"], "share": lambda r: r["share"],
-         "net": lambda r: r["net"],
-         "persistence": lambda r: r["persistence"],
-         "symbol": lambda r: r["symbol"]}, "score")
+    """Broker-first: one card per broker with its Top 5 favourite
+    stocks. Windows 1-360D; counts always equal broker cards shown."""
+    payload = load_broker_sections()
+    try:
+        window = int(request.GET.get("window", BS_DEFAULT))
+    except (TypeError, ValueError):
+        window = BS_DEFAULT
+    if window not in FAV_WINDOWS:
+        window = BS_DEFAULT
+    data = (payload.get("favorite_windows") or {}).get(str(window)) \
+        or payload["windows"][str(window)]
+    query = (request.GET.get("q") or "").strip().upper()
+    sort = request.GET.get("sort") or "value"
+    if sort not in ("value", "broker", "concentration"):
+        sort = "value"
+
+    def match(r):
+        hay = " ".join(str(r.get(k) or "") for k in
+                       ("broker", "broker_name", "symbol", "name")).upper()
+        return not query or query in hay
+
+    rows = [r for r in data["favorite"] if match(r)]
+    if sort == "broker":
+        rows.sort(key=lambda r: str(r["broker"]).zfill(4))
+    elif sort == "concentration":
+        rows.sort(key=lambda r: r["top5_share_pct"], reverse=True)
+    else:
+        rows.sort(key=lambda r: r["total_net_value"], reverse=True)
+    page_obj = Paginator(rows, 20).get_page(request.GET.get("page"))
+    ctx = {"window": window, "windows": FAV_WINDOWS, "query": query,
+           "sort": sort, "filter": "",
+           "counts": data.get("counts") or {},
+           "latest_date": data.get("latest_date"),
+           "from_date": data.get("from_date"),
+           "days_available": data.get("days_available", 0),
+           "filtered_total": len(rows), "page_obj": page_obj,
+           "showing_from": page_obj.start_index() if rows else 0,
+           "showing_to": page_obj.end_index() if rows else 0}
     return render(request, "market/broker_favorite.html", ctx)
 
 

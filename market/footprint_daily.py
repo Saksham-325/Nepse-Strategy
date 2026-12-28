@@ -53,15 +53,17 @@ def _absorption(levels, candle):
     return None, low_share, high_share
 
 
-def analyze_stock(levels, candle, volume_ratio=None):
+def analyze_stock(levels, candle, volume_ratio=None, coverage_pct=None):
     """Score one stock's footprint + candle. Returns decision dict."""
     total_buying = sum(l["buying_qty"] for l in levels)
     total_selling = sum(l["selling_qty"] for l in levels)
     total_qty = total_buying + total_selling
     trades = sum(l["trades"] for l in levels)
     delta = total_buying - total_selling
-    delta_pct = round(delta / total_qty * 100, 1) if total_qty else 0.0
-    buy_pct = round(total_buying / total_qty * 100, 1) if total_qty else 50.0
+    delta_pct_exact = delta / total_qty * 100 if total_qty else 0.0
+    delta_pct = round(delta_pct_exact, 2)
+    buy_pct = round(total_buying / total_qty * 100, 2) if total_qty else 50.0
+    sell_pct = round(total_selling / total_qty * 100, 2) if total_qty else 50.0
     poc_level = max(levels, key=lambda l: l["total_qty"]) if levels else None
     poc = poc_level["rate"] if poc_level else None
 
@@ -69,7 +71,7 @@ def analyze_stock(levels, candle, volume_ratio=None):
     reasons = []
 
     # Delta pressure: main signal, +-25.
-    score += max(-25, min(25, delta_pct * 0.8))
+    score += max(-25, min(25, delta_pct_exact * 0.8))
     if delta_pct >= 15:
         reasons.append(f"Strong buying pressure: delta +{delta_pct}% of volume")
     elif delta_pct >= 5:
@@ -129,6 +131,9 @@ def analyze_stock(levels, candle, volume_ratio=None):
 
     score = max(0, min(100, round(score)))
     liquid = trades >= MIN_TRADES and total_qty >= MIN_QTY
+    coverage_ok = coverage_pct is None or 95 <= coverage_pct <= 105
+    if not coverage_ok:
+        reasons.append(f"Contract coverage {coverage_pct:.2f}% of official volume — incomplete data, decision capped at Watch")
     if not liquid:
         reasons.append(f"Low liquidity ({trades} trades) — decision capped at Watch")
 
@@ -142,29 +147,36 @@ def analyze_stock(levels, candle, volume_ratio=None):
         decision = "Avoid"
     else:
         decision = "Strong Avoid"
-    if not liquid and decision in ("Strong Buy Setup", "Buy Setup"):
+    if (not liquid or not coverage_ok) and decision in ("Strong Buy Setup", "Buy Setup"):
         decision = "Watch"
 
     entry = stop = target = None
+    entry_zone = None
     if decision in ("Strong Buy Setup", "Buy Setup") and close:
-        entry = round(close, 2)
+        # Entry reference is the POC/support zone, never blindly today's
+        # close: buy near value (POC) when POC is below close.
+        entry = round(min(close, poc), 2) if poc else round(close, 2)
+        entry_zone = [entry, round(close, 2)]
         anchor = min(poc, candle["low"]) if poc and candle else (poc or close)
-        stop = round(anchor * 0.98, 2)
-        target = round(max(candle["high"] * 1.05, close * 1.08), 2) if candle \
-            else round(close * 1.08, 2)
+        stop = round(min(anchor, entry) * 0.98, 2)
+        target = round(max(candle["high"] * 1.05, entry * 1.08), 2) if candle \
+            else round(entry * 1.08, 2)
 
     return {
         "score": score, "decision": decision, "reasons": reasons,
         "total_buying": total_buying, "total_selling": total_selling,
         "total_qty": total_qty, "trades": trades,
         "delta": delta, "delta_pct": delta_pct, "buy_pct": buy_pct,
-        "sell_pct": round(100 - buy_pct, 1),
+        "sell_pct": sell_pct,
         "poc": poc, "close": close,
         "close_vs_poc_pct": round((close - poc) / poc * 100, 2)
         if poc and close else None,
         "absorption": absorption,
         "volume_ratio": round(volume_ratio, 2) if volume_ratio else None,
-        "entry": entry, "stop": stop, "target": target,
+        "entry": entry, "entry_zone": entry_zone, "stop": stop, "target": target,
+        "coverage_pct": round(coverage_pct, 2) if coverage_pct is not None else None,
+        "candle_low": candle["low"] if candle else None,
+        "candle_high": candle["high"] if candle else None,
     }
 
 
@@ -196,11 +208,20 @@ def analyze_day(day):
     rows = (
         FloorsheetContract.objects.filter(
             date=day, rate__isnull=False, company_id__in=companies)
-        .order_by("company_id", "id")
-        .values_list("company_id", "rate", "quantity")
+        .values_list("company_id", "rate", "quantity", "contract_id", "id")
     )
-    for company_id, rate, quantity in rows.iterator(chunk_size=5000):
-        trades_by_company.setdefault(company_id, []).append((rate, quantity))
+    raw = {}
+    for company_id, rate, quantity, contract_id, row_id in rows.iterator(chunk_size=5000):
+        raw.setdefault(company_id, []).append((contract_id, row_id, rate, quantity))
+    for company_id, items in raw.items():
+        # Floorsheet API returns contractId DESC, so DB id order is
+        # reverse-chronological. Tick rule MUST run oldest-first:
+        # sort by numeric contract_id ascending when available.
+        def _key(item):
+            cid = str(item[0] or "").strip()
+            return (0, int(cid), item[1]) if cid.isdigit() else (1, 0, -item[1])
+        items.sort(key=_key)
+        trades_by_company[company_id] = [(r, q) for _, _, r, q in items]
     if not trades_by_company:
         return []
 
@@ -257,7 +278,10 @@ def analyze_day(day):
                 else sum(qty for _, qty in trades)
             if today_volume:
                 volume_ratio = today_volume / (sum(past) / len(past))
-        row = analyze_stock(levels, candle, volume_ratio)
+        coverage = None
+        if price and price.date == day and candle and candle["volume"]:
+            coverage = sum(q for _, q in trades) / candle["volume"] * 100
+        row = analyze_stock(levels, candle, volume_ratio, coverage_pct=coverage)
         if price and price.date != day:
             row["reasons"].append(
                 f"No candle stored on {day.isoformat()} — close/entry "
@@ -382,7 +406,7 @@ def combine_multi_day(day_rows):
     total_selling = sum(r["total_selling"] for r in day_rows)
     total_qty = total_buying + total_selling
     cum_delta = total_buying - total_selling
-    cum_delta_pct = round(cum_delta / total_qty * 100, 1) if total_qty else 0.0
+    cum_delta_pct = round(cum_delta / total_qty * 100, 2) if total_qty else 0.0
     positive_days = sum(1 for r in day_rows if r["delta"] > 0)
     buy_abs_days = sum(1 for r in day_rows
                        if r["absorption"] == "Buying absorption at lows")
@@ -450,6 +474,21 @@ def combine_multi_day(day_rows):
     })
     if decision not in ("Strong Buy Setup", "Buy Setup"):
         latest["entry"] = latest["stop"] = latest["target"] = None
+        latest["entry_zone"] = None
+    elif latest.get("entry") is None and latest.get("close"):
+        close, poc = latest["close"], latest.get("poc")
+        entry = round(min(close, poc), 2) if poc else round(close, 2)
+        latest["entry"] = entry
+        latest["entry_zone"] = [entry, round(close, 2)]
+        anchor = min(poc, latest["candle_low"]) if poc and latest.get("candle_low") else (poc or close)
+        latest["stop"] = round(min(anchor, entry) * 0.98, 2)
+        latest["target"] = round(max((latest.get("candle_high") or close) * 1.05, entry * 1.08), 2)
+    # Coverage/liquidity cap must survive multi-day combination.
+    if any("incomplete data" in r or "Low liquidity" in r for r in latest["reasons"]) \
+            and decision in ("Strong Buy Setup", "Buy Setup"):
+        latest["decision"] = "Watch"
+        latest["entry"] = latest["stop"] = latest["target"] = None
+        latest["entry_zone"] = None
     return latest
 
 
@@ -476,7 +515,7 @@ def analyze_multi_day(window=MULTI_DAY_WINDOW):
     return rows, len(dates), window
 
 
-SNAPSHOT_KEY = "daily-footprint-v2"
+SNAPSHOT_KEY = "daily-footprint-v3"
 
 
 def _snapshot_fingerprint():

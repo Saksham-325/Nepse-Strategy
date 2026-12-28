@@ -6,7 +6,7 @@ from django.core.cache import cache
 from django.test import TestCase
 from django.urls import reverse
 
-from .broker_sections import compute_window
+from .broker_sections import compute_favorite_window, compute_window
 from .models import Broker, BrokerDailySummary, Company, DailyPrice
 
 
@@ -17,6 +17,7 @@ class BrokerSectionsTests(TestCase):
         self.comp = Company.objects.create(symbol="FAVCO", name="Fav Co")
         self.mf = Company.objects.create(
             symbol="XYZMF", name="XYZ Mutual Fund", sector="Mutual Fund")
+        self.comp2 = Company.objects.create(symbol="SEC2", name="Second Co")
         self.b58 = Broker.objects.create(code="58", name="Naasa")
         self.b34 = Broker.objects.create(code="34", name="Vision")
         self.b99 = Broker.objects.create(code="99", name="Second Buyer")
@@ -40,6 +41,13 @@ class BrokerSectionsTests(TestCase):
                 company=self.comp, broker=self.b99, date=day,
                 buy_quantity=1000, sell_quantity=0, net_quantity=0,
                 buy_amount=Decimal(100000), sell_amount=Decimal(0))
+            DailyPrice.objects.create(
+                company=self.comp2, date=day, open=50, high=51, low=49,
+                close=50, volume=20000, per_change=Decimal("0"))
+            BrokerDailySummary.objects.create(
+                company=self.comp2, broker=self.b58, date=day,
+                buy_quantity=1000, sell_quantity=0, net_quantity=0,
+                buy_amount=Decimal(50000), sell_amount=Decimal(0))
             BrokerDailySummary.objects.create(
                 company=self.mf, broker=self.b58, date=day,
                 buy_quantity=99999, sell_quantity=0, net_quantity=99999,
@@ -47,26 +55,35 @@ class BrokerSectionsTests(TestCase):
 
     def test_favorite_heatmap_bo_verified(self):
         data = compute_window(20)
-        fav = [r for r in data["favorite"] if r["symbol"] == "FAVCO"]
-        self.assertEqual(len(fav), 1)  # ONE row per company
-        row = fav[0]
-        self.assertEqual(row["broker_count"], 2)
-        by_broker = {b["broker"]: b for b in row["brokers"]}
-        self.assertEqual(by_broker["58"]["net"], 2500 * 20)  # recomputed
-        self.assertEqual(by_broker["58"]["avg_buy"], 100.0)
-        self.assertEqual(by_broker["99"]["net"], 1000 * 20)
-        self.assertEqual(by_broker["99"]["avg_buy"], 100.0)
-        self.assertEqual(row["net"], 3500 * 20)  # interested brokers total
-        self.assertEqual(row["share"], 35.0)  # of official volume
-        c = data["counts"]
-        self.assertEqual(c["favorite_pairs"], 2)
-        self.assertEqual(c["favorite_companies"], 1)
-        self.assertEqual(c["favorite_brokers"], 2)
-        self.assertEqual(c["favorite_strong_companies"],
-                         len({r["symbol"] for r in data["favorite"]
-                              if r["label"] == "Strong Favourite"}))
-        self.assertFalse(any(r["symbol"] == "XYZMF"
-                             for r in data["favorite"]))
+        fav = {r["broker"]: r for r in data["favorite"]}
+        # Broker-first: one card per broker, Top 5 ranked 1..5.
+        self.assertIn("58", fav)
+        self.assertIn("99", fav)
+        self.assertNotIn("34", fav)  # net seller: no favourites
+        top = fav["58"]["top5"]
+        self.assertEqual([t["rank"] for t in top], [1, 2])
+        self.assertEqual(top[0]["symbol"], "FAVCO")
+        self.assertEqual(top[0]["net"], 2500 * 20)  # recomputed
+        self.assertEqual(top[0]["avg_buy"], 100.0)
+        self.assertEqual(top[0]["official_volume"], 10000 * 20)
+        # Net-buy value: FAVCO (300k-50k)*20=5,000,000;
+        # SEC2 50k*20=1,000,000 -> shares 83.33 / 16.67.
+        self.assertEqual(top[0]["net_value"], 5000000.0)
+        self.assertAlmostEqual(top[0]["share_pct"], 83.33, places=2)
+        self.assertAlmostEqual(top[1]["share_pct"], 16.67, places=2)
+        self.assertAlmostEqual(
+            sum(t["share_pct"] for t in top), 100.0, places=1)
+        self.assertEqual(fav["58"]["total_net_value"], 6000000.0)
+        self.assertEqual(fav["58"]["stocks_net_bought"], 2)
+        self.assertFalse(any(t["symbol"] == "XYZMF"
+                             for r in data["favorite"] for t in r["top5"]))
+        self.assertEqual(data["counts"]["favorite_brokers"],
+                         len(data["favorite"]))
+        # Long windows: 360D uses all stored days, same Top 5.
+        long = compute_favorite_window(360)
+        self.assertEqual(long["days_available"], 20)
+        l58 = {r["broker"]: r for r in long["favorite"]}["58"]
+        self.assertEqual(l58["top5"][0]["symbol"], "FAVCO")
         heat = {r["broker"]: r for r in data["heatmap"]}
         self.assertGreater(heat["58"]["heat"], 0)
         self.assertLess(heat["34"]["heat"], 0)
@@ -79,10 +96,9 @@ class BrokerSectionsTests(TestCase):
     def test_pages_easy_and_honest(self):
         for url, texts in [
             (reverse("phase1_page", args=["broker-favorite"]),
-             ["Broker Favourite", "official volume", "FAVCO",
-              "All Companies", "one row per company",
-              "Interested Brokers", "Broker 58", "Broker 99",
-              "avg buy", "Strong Favourite Companies"]),
+             ["Broker Favourite", "Top 5 favourite stocks", "FAVCO",
+              "Broker 58", "Broker 99", "Share of broker net buying",
+              "Avg buy", "360D", "of 2 brokers"]),
             (reverse("broker_heatmap"),
              ["Broker Heatmap", "Buying Heat", "Selling Heat"]),
             (reverse("bo_to_bo"),
@@ -95,3 +111,9 @@ class BrokerSectionsTests(TestCase):
             body = resp.content.decode()
             for t in texts:
                 self.assertIn(t, body, url)
+        resp = self.client.get(
+            reverse("phase1_page", args=["broker-favorite"]),
+            {"window": 360})
+        self.assertEqual(resp.status_code, 200)
+        self.assertIn("Only 20 trading days",
+                      resp.content.decode())

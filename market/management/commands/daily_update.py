@@ -48,7 +48,7 @@ class Command(BaseCommand):
         for index, step in enumerate(STEPS, start=1):
             command, label = step[0], step[1]
             kwargs = step[2] if len(step) > 2 else {}
-            print(f"\n{index}. {label}...")
+            print(f"\n{index}. {label}...", flush=True)
             try:
                 result = call_command(command, **kwargs)
             except Exception as exc:  # one step must not kill the rest

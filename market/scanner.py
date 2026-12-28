@@ -2,6 +2,8 @@ import re
 from collections import defaultdict
 from datetime import timedelta
 
+from django.db import connection
+
 from .adjusted import adjusted_candles
 from .broker import load_broker_analysis
 from .indicators import ema, higher_timeframe_trends, rsi, supertrend
@@ -41,13 +43,34 @@ def load_candles_by_company(limit_per_company=500):
     }
     grouped = defaultdict(list)
 
+    # Only the latest limit (+5 buffer for bonus-adjustment
+    # detection) candles per company leave the database. Loading
+    # every stored candle (~490k rows) from Neon and slicing in
+    # Python made daily_update step 4 hang for 10+ minutes.
+    keep = limit_per_company + 5
+    placeholder = "%s" if connection.vendor == "postgresql" else "?"
+    company_ids = list(companies.keys())
+    marks = ",".join([placeholder] * len(company_ids))
+    table = DailyPrice._meta.db_table
+    with connection.cursor() as cursor:
+        cursor.execute(
+            f"SELECT id FROM ("
+            f"SELECT id, ROW_NUMBER() OVER ("
+            f"PARTITION BY company_id ORDER BY date DESC) AS rn "
+            f"FROM {table} WHERE company_id IN ({marks})"
+            f") ranked WHERE rn <= {placeholder}",
+            [*company_ids, keep],
+        )
+        keep_ids = [row[0] for row in cursor.fetchall()]
+
     rows = (
-        DailyPrice.objects.filter(company_id__in=companies.keys())
+        DailyPrice.objects.filter(id__in=keep_ids)
         .order_by("company_id", "date")
         .values(
             "company_id", "date", "open", "high", "low",
             "close", "volume", "turnover", "per_change",
         )
+        .iterator(chunk_size=5000)
     )
 
     for row in rows:
@@ -387,9 +410,13 @@ def analyse_company(company, candles, broker_data=None):
     }
 
 
-def scan_stocks():
-    candles_by_company = load_candles_by_company(limit_per_company=900)
-    broker_analysis = load_broker_analysis()
+def scan_stocks(candles_by_company=None, broker_analysis=None):
+    if candles_by_company is None:
+        candles_by_company = load_candles_by_company(
+            limit_per_company=900
+        )
+    if broker_analysis is None:
+        broker_analysis = load_broker_analysis()
     results = []
 
     for company, candles in candles_by_company.items():
@@ -419,19 +446,28 @@ def scan_stocks():
     return results
 
 
-def scan_ipo_stocks():
-    """Alex IPO strategy: new IPOs up to 1 year, cycles 1-5."""
-    candles_by_company = load_candles_by_company(limit_per_company=300)
-    broker_by_company = load_broker_analysis()
+def scan_ipo_stocks(candles_by_company=None, broker_by_company=None):
+    """Alex IPO strategy: new IPOs up to 1 year, cycles 1-5.
+
+    Callers that already loaded candles (daily_update step 4) pass
+    them in so the database is read once, not twice.
+    """
+    if candles_by_company is None:
+        candles_by_company = load_candles_by_company(
+            limit_per_company=300
+        )
+    if broker_by_company is None:
+        broker_by_company = load_broker_analysis()
     results = []
 
-    for company, candles in candles_by_company.items():
+    for company, loaded in candles_by_company.items():
         if not is_ordinary_share(company):
             continue
-        if len(candles) < 25 or candles[-1]["volume"] <= 0:
+        if len(loaded) < 25 or loaded[-1]["volume"] <= 0:
             continue
-        if company.prices.count() > 250:
+        if len(loaded) > 250:
             continue
+        candles = loaded[-300:]
 
         supertrend_values = supertrend(candles, period=10, factor=2.0)
         ipo = analyse_ipo(candles, supertrend_values)

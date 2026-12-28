@@ -168,6 +168,18 @@ def floorsheet_footprint(company):
     return {"date": latest_date, "levels": levels}
 
 
+def chronological_trades(rows):
+    """Rows (contract_id, id, rate, qty) -> oldest-first [(rate, qty)].
+
+    Floorsheet API sort is contractId DESC, so stored id order is
+    reverse-chronological; tick rule on that order inverts delta.
+    """
+    def _key(item):
+        cid = str(item[0] or "").strip()
+        return (0, int(cid), item[1]) if cid.isdigit() else (1, 0, -item[1])
+    return [(r, q) for _, _, r, q in sorted(rows, key=_key)]
+
+
 def aggregate_footprint(trades, day_open=None):
     """Tick-rule footprint from ordered trades [(rate, quantity), ...].
 
@@ -205,11 +217,10 @@ def footprint_for_date(company, day):
     Returns dict with levels/totals/delta, or empty levels with an
     honest message when no contract rows were imported that day.
     """
-    trades = list(
+    trades = chronological_trades(list(
         company.floorsheet_contracts.filter(date=day, rate__isnull=False)
-        .order_by("id")
-        .values_list("rate", "quantity")
-    )
+        .values_list("contract_id", "id", "rate", "quantity")
+    ))
     price = company.prices.filter(date=day).first()
     candle = None
     if price:
@@ -262,11 +273,13 @@ def footprint_overview(company, days=10):
     trades_by_date = {day: [] for day in dates}
     rows = (
         company.floorsheet_contracts.filter(date__in=dates, rate__isnull=False)
-        .order_by("date", "id")
-        .values_list("date", "rate", "quantity")
+        .values_list("date", "contract_id", "id", "rate", "quantity")
     )
-    for day, rate, quantity in rows:
-        trades_by_date[day].append((rate, quantity))
+    raw_by_date = {day: [] for day in dates}
+    for day, cid, row_id, rate, quantity in rows:
+        raw_by_date[day].append((cid, row_id, rate, quantity))
+    for day in dates:
+        trades_by_date[day] = chronological_trades(raw_by_date[day])
     prices = {
         p.date: p
         for p in company.prices.filter(date__in=dates)
@@ -287,8 +300,8 @@ def footprint_overview(company, days=10):
             "date": day,
             "buy_qty": total_buying,
             "sell_qty": total_selling,
-            "buy_pct": round(total_buying / total * 100, 1) if total else 0,
-            "sell_pct": round(total_selling / total * 100, 1) if total else 0,
+            "buy_pct": round(total_buying / total * 100, 2) if total else 0,
+            "sell_pct": round(total_selling / total * 100, 2) if total else 0,
             "delta": total_buying - total_selling,
             "poc": poc_level["rate"],
             "close": float(price.close) if price else None,

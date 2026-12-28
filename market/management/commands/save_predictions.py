@@ -1,15 +1,36 @@
 from django.core.management.base import BaseCommand
 
+from market.broker import load_broker_analysis
 from market.models import Prediction
-from market.scanner import scan_ipo_stocks, scan_stocks
+from market.scanner import (
+    load_candles_by_company,
+    scan_ipo_stocks,
+    scan_stocks,
+)
 
 
 class Command(BaseCommand):
     help = "Save today's Top 3 predictions as paper portfolio"
 
     def handle(self, *args, **options):
-        results = scan_stocks()
-        ipo_stocks = scan_ipo_stocks()
+        # Load candles + broker data ONCE and share between both
+        # scans. Previously each scan re-read every candle from
+        # Neon, so this step looked hung for 10+ minutes.
+        print("Loading latest candles (once)...", flush=True)
+        candles = load_candles_by_company(limit_per_company=900)
+        print(f"Loaded {len(candles)} companies; "
+              "scanning stocks...", flush=True)
+        broker = load_broker_analysis()
+        results = scan_stocks(
+            candles_by_company=candles, broker_analysis=broker
+        )
+        print(f"Stock scan done ({len(results)} results); "
+              "scanning IPOs...", flush=True)
+        ipo_stocks = scan_ipo_stocks(
+            candles_by_company=candles, broker_by_company=broker
+        )
+        print(f"IPO scan done ({len(ipo_stocks)} results).",
+              flush=True)
         candidates = []
 
         for item in ipo_stocks:

@@ -227,3 +227,31 @@ class MissingExactDateCandleTests(TestCase):
         self.assertIsNone(row["entry"])
         self.assertTrue(any("close/entry unavailable" in r
                             for r in row["reasons"]))
+
+
+class FootprintExactnessTests(TestCase):
+    def test_entry_is_poc_not_close_and_exact_percentages(self):
+        candle = {"open": 610, "high": 625, "low": 597.8, "close": 621.0, "volume": 100000}
+        lv = [{"rate": 613.4, "buying_qty": 793, "selling_qty": 207, "trades": 40, "total_qty": 1000}]
+        row = analyze_stock(lv, candle, coverage_pct=100.0)
+        self.assertEqual(row["buy_pct"], 79.3)
+        self.assertEqual(row["sell_pct"], 20.7)
+        self.assertEqual(row["delta_pct"], 58.6)
+        if row["entry"] is not None:
+            self.assertEqual(row["entry"], 613.4)
+            self.assertNotEqual(row["entry"], row["close"])
+
+    def test_partial_coverage_caps_at_watch(self):
+        candle = {"open": 100, "high": 106, "low": 99, "close": 105, "volume": 30000}
+        row = analyze_stock(levels(8000, 2000, rate=102), candle, volume_ratio=2.0, coverage_pct=48.5)
+        self.assertEqual(row["decision"], "Watch")
+        self.assertIsNone(row["entry"])
+
+    def test_chronological_trades_reverses_desc_import(self):
+        from .charts import chronological_trades, aggregate_footprint
+        # Stored newest-first (contractId desc): rates 103,102,101 in DB.
+        rows = [("3", 1, 103, 100), ("2", 2, 102, 100), ("1", 3, 101, 100)]
+        trades = chronological_trades(rows)
+        self.assertEqual([r for r, q in trades], [101, 102, 103])
+        lv = aggregate_footprint(trades, day_open=100)
+        self.assertEqual(sum(l["buying_qty"] for l in lv), 300)

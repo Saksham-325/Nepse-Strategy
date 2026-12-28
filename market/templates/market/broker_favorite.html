@@ -1,29 +1,46 @@
 {% extends "market/base.html" %}{% load humanize %}
 {% block title %}Broker Favourite{% endblock %}{% block content %}
 {% include "market/_broker_section_style.html" %}
-<style>.broker-line{white-space:nowrap;padding:2px 0}.broker-line .sub{display:inline}</style>
+<style>
+.fav-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(430px,100%),1fr));gap:14px;margin:14px 0}
+.fav-card{border:1px solid var(--border);border-radius:14px;padding:14px;background:var(--panel);box-sizing:border-box;min-width:0}
+.fav-card h3{margin:0 0 2px;font-size:1.05rem}.fav-card table{width:100%;border-collapse:collapse;margin-top:8px}
+.fav-card th,.fav-card td{padding:6px 4px;text-align:left;vertical-align:top}
+.fav-card td.num,.fav-card th.num{text-align:right}
+.rank{display:inline-flex;width:22px;height:22px;border-radius:50%;background:rgba(16,185,129,.18);color:#34d399;font-weight:800;align-items:center;justify-content:center}
+.sharebar{height:8px;background:rgba(255,255,255,.07);border-radius:99px;overflow:hidden;min-width:70px;margin-top:3px}
+.sharebar i{display:block;height:100%;background:#34d399}
+</style>
 <div class="bs-head"><div><p class="muted">Broker Zone</p><h1>Broker Favourite</h1>
-<p class="muted">One row per company — every interested broker listed inside it.</p></div>
-<p class="muted">Data as of: <strong>{{ latest_date|default:"no data" }}</strong> · {{ days_available }} trading days</p></div>
-<p class="guide-line">Favourite = clients of a broker net-bought at least 2% of official volume and were net buyers on at least half the days. Each company appears <strong>once</strong> (for example DOLTI once), and inside its row every interested broker is listed separately with that broker's own net buy and average buy price — Broker 57, Broker 58, and so on. Company score = its best broker's score. In the 1D window Strong Favourite is always 0 by design: one day cannot prove persistence — use 10D/20D for Strong.</p>
-<p class="risk-line">Broker flow is all clients through a firm — not a holding and not one person. Confirm trend, support/resistance and volume before acting.</p>
+<p class="muted">Each broker's Top 5 favourite stocks — where its clients put the most net-buy money.</p></div>
+<p class="muted">Data as of: <strong>{{ latest_date|default:"no data" }}</strong>{% if from_date %} · from {{ from_date }}{% endif %} · {{ days_available }} trading days</p></div>
+<p class="risk-line">Broker flow is all clients through a firm — not a holding and not one person.</p>
 <div class="pills"><span class="muted">Window:</span>
-{% for w in windows %}<a class="pill{% if w == window %} active{% endif %}" href="?window={{ w }}{% if filter %}&filter={{ filter }}{% endif %}&q={{ query|urlencode }}&sort={{ sort }}">{{ w }}D</a>{% endfor %}</div>
-<div class="bs-cards"><a class="bs-card{% if not filter %} active{% endif %}" href="?window={{ window }}&q={{ query|urlencode }}&sort={{ sort }}"><div class="label">All Companies</div><div class="value">{{ counts.favorite_companies }}</div><div class="sub">one row per company · {{ counts.favorite_pairs }} broker–stock pairs · {{ counts.favorite_brokers }} brokers</div></a><a class="bs-card{% if filter == 'strong' %} active{% endif %}" href="?window={{ window }}{% if filter != 'strong' %}&filter=strong{% endif %}&q={{ query|urlencode }}&sort={{ sort }}"><div class="label">Strong Favourite Companies</div><div class="value">{{ counts.favorite_strong_companies }}</div><div class="sub">score 70+, 5+ days · 1D is always 0</div></a></div>
+{% for w in windows %}<a class="pill{% if w == window %} active{% endif %}" href="?window={{ w }}&q={{ query|urlencode }}&sort={{ sort }}">{{ w }}D</a>{% endfor %}</div>
+{% if days_available < window %}<p class="muted">Only {{ days_available }} trading days of broker data are stored, so {{ window }}D uses all of them.</p>{% endif %}
 <form class="controls" method="get"><input type="hidden" name="window" value="{{ window }}">
-{% if filter %}<input type="hidden" name="filter" value="{{ filter }}">{% endif %}
-<input type="search" name="q" value="{{ query }}" placeholder="Search symbol, company or broker number">
-<select name="sort"><option value="score" {% if sort == "score" %}selected{% endif %}>Best score</option><option value="share" {% if sort == "share" %}selected{% endif %}>Largest total share</option><option value="net" {% if sort == "net" %}selected{% endif %}>Largest total net qty</option><option value="persistence" {% if sort == "persistence" %}selected{% endif %}>Most persistent broker</option><option value="symbol" {% if sort == "symbol" %}selected{% endif %}>Symbol A–Z</option></select><button type="submit">Search</button>
-{% if filter %}<a href="?window={{ window }}&q={{ query|urlencode }}&sort={{ sort }}">Clear filter</a>{% endif %}</form>
-<p class="muted">Showing {{ showing_from }}–{{ showing_to }} of {{ filtered_total }} companies in this filter</p>
-<div style="overflow-x:auto"><table><tr><th>#</th><th>Stock</th><th>Signal</th><th class="num">Score</th><th>Interested Brokers — each broker separate</th><th class="num">Total Net Buy</th><th class="num">Price</th></tr>
-{% for r in page_obj %}<tr><td>{{ forloop.counter0|add:showing_from }}</td>
-<td><a href="{% url 'stock_detail' r.symbol %}">{{ r.symbol }}</a><div class="sub">{{ r.name }}</div><div class="sub">{{ r.broker_count }} interested broker{{ r.broker_count|pluralize }}</div></td>
-<td><span class="badge b-buy">{{ r.label }}</span></td><td class="num"><strong>{{ r.score|floatformat:1 }}</strong><div class="sub">best broker</div></td>
-<td>{% for b in r.brokers|slice:":5" %}<div class="broker-line"><strong>Broker {{ b.broker }}</strong> <span class="sub">{{ b.broker_name }}</span><br>net <strong>+{{ b.net|intcomma }}</strong> · avg buy {% if b.avg_buy %}<strong>Rs. {{ b.avg_buy|floatformat:2 }}</strong>{% else %}—{% endif %} · score {{ b.score|floatformat:1 }} · {{ b.share|floatformat:1 }}% of volume · {{ b.buy_days }}/{{ b.market_days }} buy days</div>{% endfor %}{% if r.broker_count > 5 %}<details><summary>Show {{ r.broker_count|add:"-5" }} more broker{{ r.broker_count|pluralize }}</summary>{% for b in r.brokers|slice:"5:" %}<div class="broker-line"><strong>Broker {{ b.broker }}</strong> <span class="sub">{{ b.broker_name }}</span><br>net <strong>+{{ b.net|intcomma }}</strong> · avg buy {% if b.avg_buy %}<strong>Rs. {{ b.avg_buy|floatformat:2 }}</strong>{% else %}—{% endif %} · score {{ b.score|floatformat:1 }} · {{ b.share|floatformat:1 }}% of volume · {{ b.buy_days }}/{{ b.market_days }} buy days</div>{% endfor %}</details>{% endif %}</td>
-<td class="num">+{{ r.net|intcomma }}<div class="sub">{{ r.share|floatformat:1 }}% of official volume</div>{% if r.coverage_incomplete %}<div class="sub">⚠ coverage {{ r.coverage|floatformat:1 }}% — incomplete</div>{% endif %}</td>
-<td class="num">Rs. {{ r.close|floatformat:1 }}<div class="sub">{% if r.price_return is not None %}{{ r.price_return|floatformat:2 }}% in window{% endif %}</div></td></tr>
-{% empty %}<tr><td colspan="7">No broker favourite companies in this window/filter.</td></tr>{% endfor %}</table></div><p class="muted">{% if page_obj.has_previous %}<a href="?window={{ window }}{% if filter %}&filter={{ filter }}{% endif %}&q={{ query|urlencode }}&sort={{ sort }}&page={{ page_obj.previous_page_number }}">← Previous</a>{% endif %}
+<input type="search" name="q" value="{{ query }}" placeholder="Search broker number, broker name or stock">
+<select name="sort"><option value="value" {% if sort == "value" %}selected{% endif %}>Largest net-buy value</option><option value="concentration" {% if sort == "concentration" %}selected{% endif %}>Most concentrated Top 5</option><option value="broker" {% if sort == "broker" %}selected{% endif %}>Broker number</option></select><button type="submit">Search</button></form>
+<p class="muted">Showing {{ showing_from }}–{{ showing_to }} of {{ filtered_total }} brokers</p>
+<div class="fav-grid">
+{% for r in page_obj %}<section class="fav-card">
+<h3>Broker {{ r.broker }} <span class="sub">{{ r.broker_name }}</span></h3>
+<div class="sub">Net-bought {{ r.stocks_net_bought }} stock{{ r.stocks_net_bought|pluralize }} · total net-buy Rs. {{ r.total_net_value|floatformat:0|intcomma }} · Top 5 = {{ r.top5_share_pct|floatformat:1 }}% of it</div>
+<table><tr><th>#</th><th>Stock</th><th class="num">Share of broker net buying</th><th class="num">Net qty</th><th class="num">Avg buy</th></tr>
+{% for t in r.top5 %}<tr>
+<td><span class="rank">{{ t.rank }}</span></td>
+<td><a href="{% url 'stock_detail' t.symbol %}"><strong>{{ t.symbol }}</strong></a><div class="sub">{{ t.name }}</div>
+<div class="sub">close Rs. {{ t.close|floatformat:1 }}{% if t.price_return is not None %} · {{ t.price_return|floatformat:2 }}% in window{% endif %}</div>
+<div class="sub">volume {{ t.official_volume|intcomma }} · net {{ t.volume_share|floatformat:1 }}% of volume · {{ t.buy_days }}/{{ t.market_days }} buy days{% if t.coverage_incomplete %} · ⚠ coverage {{ t.coverage|floatformat:1 }}%{% endif %}</div></td>
+<td class="num"><strong>{{ t.share_pct|floatformat:1 }}%</strong><div class="sharebar"><i style="width:{{ t.share_pct|floatformat:1 }}%"></i></div>
+<div class="sub">Rs. {{ t.net_value|floatformat:0|intcomma }} · {{ t.qty_share_pct|floatformat:1 }}% of qty</div></td>
+<td class="num">+{{ t.net|intcomma }}</td>
+<td class="num">{% if t.avg_buy %}Rs. {{ t.avg_buy|floatformat:2 }}{% else %}—{% endif %}</td></tr>
+{% endfor %}</table></section>
+{% empty %}<p>No broker net-buying data in this window/search.</p>{% endfor %}
+</div>
+<p class="muted">{% if page_obj.has_previous %}<a href="?window={{ window }}&q={{ query|urlencode }}&sort={{ sort }}&page={{ page_obj.previous_page_number }}">← Previous</a>{% endif %}
 Page {{ page_obj.number }} of {{ page_obj.paginator.num_pages }}
-{% if page_obj.has_next %}<a href="?window={{ window }}{% if filter %}&filter={{ filter }}{% endif %}&q={{ query|urlencode }}&sort={{ sort }}&page={{ page_obj.next_page_number }}">Next →</a>{% endif %}</p>
-<p class="method">Method: one row per company. Each interested broker shows separately: net = buy − sell recomputed (stored net never trusted), average buy price = that broker clients' buy amount ÷ buy quantity, share = net ÷ official DailyPrice volume. Total Net Buy adds the interested brokers only. Price return compounds official per_change, so bonuses do not create fake falls. Ordinary shares only.</p>{% endblock %}
+{% if page_obj.has_next %}<a href="?window={{ window }}&q={{ query|urlencode }}&sort={{ sort }}&page={{ page_obj.next_page_number }}">Next →</a>{% endif %}</p>
+<p class="method">Method: for each broker, only stocks its clients net-bought (net = buy − sell, recomputed; stored net never trusted) are ranked 1–5 by net-buy value (buy amount − sell amount). Share % = that stock's net-buy value ÷ the broker's total net-buy value across all net-bought stocks. Avg buy price = buy amount ÷ buy quantity. Volume share uses official DailyPrice volume. Ordinary shares only.</p>
+{% endblock %}
