@@ -16,6 +16,7 @@ from datetime import timedelta
 from django.db.models import Max
 
 from .charts import aggregate_footprint
+from .indicators import supertrend
 from .models import Company, DailyPrice, FloorsheetContract, PrecomputedSnapshot
 from .scanner import is_ordinary_share
 
@@ -53,7 +54,9 @@ def _absorption(levels, candle):
     return None, low_share, high_share
 
 
-def analyze_stock(levels, candle, volume_ratio=None, coverage_pct=None, resistance=None):
+def analyze_stock(levels, candle, volume_ratio=None, coverage_pct=None, resistance=None,
+                  supertrend_trend=None, supertrend_value=None,
+                  supertrend_flip_days_ago=None):
     """Score one stock's footprint + candle. Returns decision dict."""
     total_buying = sum(l["buying_qty"] for l in levels)
     total_selling = sum(l["selling_qty"] for l in levels)
@@ -129,6 +132,22 @@ def analyze_stock(levels, candle, volume_ratio=None, coverage_pct=None, resistan
         elif volume_ratio < 0.5:
             reasons.append(f"Low volume {volume_ratio:.1f}x recent average — weak signal")
 
+    # Fresh SuperTrend green flip bonus (Alex 2026-12-29): a recent
+    # red->green flip (still green) is stronger than old green.
+    # Decaying bonus by sessions since flip; never applies when red.
+    flip_bonus = 0
+    if supertrend_trend == 1 and supertrend_flip_days_ago is not None:
+        if supertrend_flip_days_ago <= 1:
+            flip_bonus = 8
+        elif supertrend_flip_days_ago <= 3:
+            flip_bonus = 5
+        elif supertrend_flip_days_ago <= 5:
+            flip_bonus = 3
+    if flip_bonus:
+        score += flip_bonus
+        reasons.append(
+            f"Fresh SuperTrend green flip {supertrend_flip_days_ago} "
+            f"session(s) ago (+{flip_bonus} score)")
     score = max(0, min(100, round(score)))
     liquid = trades >= MIN_TRADES and total_qty >= MIN_QTY
     coverage_ok = coverage_pct is None or 95 <= coverage_pct <= 105
@@ -166,6 +185,26 @@ def analyze_stock(levels, candle, volume_ratio=None, coverage_pct=None, resistan
         decision = "Strong Avoid"
     if (not liquid or not coverage_ok or distribution_risk) and decision in ("Strong Buy Setup", "Buy Setup"):
         decision = "Watch"
+    # SUPERTREND GATE (Alex 2026-12-29): Strong Buy Setup requires
+    # SuperTrend 10:2 green/positive. Footprint buying against a red
+    # trend is not a Strong Buy -- demoted to Buy Setup (plan kept,
+    # trend risk stated). Unknown trend (too few candles) also cannot
+    # confirm Strong Buy.
+    if supertrend_trend == 1:
+        reasons.append(
+            "SuperTrend 10:2 green"
+            + (f" (line {supertrend_value:,.2f})" if supertrend_value else "")
+            + " — trend confirms")
+    elif supertrend_trend == -1:
+        reasons.append(
+            "SuperTrend 10:2 red"
+            + (f" (line {supertrend_value:,.2f})" if supertrend_value else "")
+            + " — trend against buying, Strong Buy not allowed")
+    else:
+        reasons.append("SuperTrend 10:2 unavailable (too few candles) — "
+                       "Strong Buy not confirmed")
+    if decision == "Strong Buy Setup" and supertrend_trend != 1:
+        decision = "Buy Setup"
 
     entry = stop = target = None
     entry_zone = None
@@ -189,6 +228,10 @@ def analyze_stock(levels, candle, volume_ratio=None, coverage_pct=None, resistan
         "close_vs_poc_pct": round((close - poc) / poc * 100, 2)
         if poc and close else None,
         "absorption": absorption, "distribution_risk": distribution_risk,
+        "supertrend_trend": supertrend_trend,
+        "supertrend_value": round(supertrend_value, 2) if supertrend_value else None,
+        "supertrend_flip_days_ago": supertrend_flip_days_ago,
+        "supertrend_fresh_flip": bool(flip_bonus),
         "resistance": round(resistance, 2) if resistance else None,
         "volume_ratio": round(volume_ratio, 2) if volume_ratio else None,
         "entry": entry, "entry_zone": entry_zone, "stop": stop, "target": target,
@@ -277,6 +320,34 @@ def analyze_day(day):
         if high:
             recent_highs.setdefault(company_id, []).append(float(high))
 
+    # SuperTrend 10:2 per company as of `day`: one batched candle
+    # query (~1 year for ATR warm-up), same indicator as the chart.
+    st_by_company = {}
+    hist = {}
+    hist_rows = (
+        DailyPrice.objects.filter(
+            company_id__in=trades_by_company,
+            date__lte=day, date__gte=day - timedelta(days=365))
+        .order_by("company_id", "date")
+        .values_list("company_id", "high", "low", "close")
+    )
+    for company_id, high, low, close in hist_rows.iterator(chunk_size=5000):
+        hist.setdefault(company_id, []).append(
+            {"high": float(high), "low": float(low), "close": float(close)})
+    for company_id, candles in hist.items():
+        values = supertrend(candles, period=10, factor=2.0)
+        last = values[-1] if values else None
+        if last:
+            flip_days_ago = None
+            if last["trend"] == 1:
+                for idx in range(len(values) - 1, 0, -1):
+                    cur, prev = values[idx], values[idx - 1]
+                    if cur and prev and cur["trend"] == 1 and prev["trend"] == -1:
+                        flip_days_ago = len(values) - 1 - idx
+                        break
+            st_by_company[company_id] = (last["trend"], last["value"],
+                                         flip_days_ago)
+
     results = []
     for company_id, trades in trades_by_company.items():
         company = companies.get(company_id)
@@ -303,8 +374,12 @@ def analyze_day(day):
         if price and price.date == day and candle and candle["volume"]:
             coverage = sum(q for _, q in trades) / candle["volume"] * 100
         resistance = max(recent_highs.get(company_id, [])[-60:]) if recent_highs.get(company_id) else None
+        st_trend, st_value, st_flip = st_by_company.get(company_id, (None, None, None))
         row = analyze_stock(levels, candle, volume_ratio, coverage_pct=coverage,
-                            resistance=resistance)
+                            resistance=resistance,
+                            supertrend_trend=st_trend,
+                            supertrend_value=st_value,
+                            supertrend_flip_days_ago=st_flip)
         if price and price.date != day:
             row["reasons"].append(
                 f"No candle stored on {day.isoformat()} — close/entry "
@@ -619,6 +694,14 @@ def combine_multi_day(day_rows):
         latest["decision"] = "Watch"
         latest["entry"] = latest["stop"] = latest["target"] = None
         latest["entry_zone"] = None
+    # SuperTrend gate must survive combination: combined Strong Buy
+    # also requires latest SuperTrend 10:2 green, else Buy Setup.
+    if latest["decision"] == "Strong Buy Setup" \
+            and latest.get("supertrend_trend") != 1:
+        latest["decision"] = "Buy Setup"
+        if not any("SuperTrend 10:2" in r for r in latest["reasons"]):
+            latest["reasons"].append(
+                "SuperTrend 10:2 not green — demoted from Strong Buy Setup")
     # Selling-exhaustion reversal: Avoid/Strong Avoid -> Watch only.
     rev_score, rev_reasons = detect_selling_exhaustion(
         day_rows, cum_delta_pct, delta_trend, poc_migration_pct, buy_abs_days)
@@ -668,7 +751,7 @@ def analyze_multi_day(window=MULTI_DAY_WINDOW):
     return rows, len(dates), window
 
 
-SNAPSHOT_KEY = "daily-footprint-v5"
+SNAPSHOT_KEY = "daily-footprint-v6"
 
 
 def _snapshot_fingerprint():

@@ -341,3 +341,73 @@ class SellingExhaustionReversalTests(TestCase):
         rows = [self._day(100, 10, vol=5.0) for _ in range(5)]
         score, _ = detect_selling_exhaustion(rows, 10.0, 20.0, 2.0, 1)
         self.assertEqual(score, 0)
+
+
+class SuperTrendGateTests(TestCase):
+    """Alex 2026-12-29: Strong Buy Setup requires SuperTrend 10:2
+    green/positive. Red (or unknown) demotes Strong Buy to Buy Setup."""
+
+    def _strong(self, trend):
+        candle = {"open": 100, "high": 106, "low": 99, "close": 105,
+                  "volume": 30000}
+        return analyze_stock(levels(8000, 2000, rate=102), candle,
+                             volume_ratio=2.0, coverage_pct=100.0,
+                             supertrend_trend=trend,
+                             supertrend_value=98.5)
+
+    def test_green_supertrend_allows_strong_buy(self):
+        row = self._strong(1)
+        self.assertGreaterEqual(row["score"], 75)
+        self.assertEqual(row["decision"], "Strong Buy Setup")
+        self.assertTrue(any("SuperTrend 10:2 green" in r
+                            for r in row["reasons"]))
+
+    def test_red_supertrend_demotes_strong_buy_to_buy(self):
+        row = self._strong(-1)
+        self.assertGreaterEqual(row["score"], 75)
+        self.assertEqual(row["decision"], "Buy Setup")
+        self.assertIsNotNone(row["entry"])  # plan kept, label demoted
+        self.assertTrue(any("SuperTrend 10:2 red" in r
+                            for r in row["reasons"]))
+
+    def test_unknown_supertrend_cannot_confirm_strong_buy(self):
+        row = self._strong(None)
+        self.assertEqual(row["decision"], "Buy Setup")
+        self.assertTrue(any("unavailable" in r for r in row["reasons"]))
+
+    def test_combined_strong_buy_demoted_when_red(self):
+        from .footprint_daily import combine_multi_day
+        rows = [self._strong(-1) for _ in range(3)]
+        combined = combine_multi_day(rows)
+        self.assertNotEqual(combined["decision"], "Strong Buy Setup")
+        self.assertEqual(combined["supertrend_trend"], -1)
+
+    def test_fresh_green_flip_gets_more_score(self):
+        candle = {"open": 100, "high": 103, "low": 99, "close": 101,
+                  "volume": 30000}
+        base = analyze_stock(levels(6500, 3500, rate=102), candle,
+                             coverage_pct=100.0, supertrend_trend=1,
+                             supertrend_value=98.5)
+        fresh = analyze_stock(levels(6500, 3500, rate=102), candle,
+                              coverage_pct=100.0, supertrend_trend=1,
+                              supertrend_value=98.5,
+                              supertrend_flip_days_ago=0)
+        older = analyze_stock(levels(6500, 3500, rate=102), candle,
+                              coverage_pct=100.0, supertrend_trend=1,
+                              supertrend_value=98.5,
+                              supertrend_flip_days_ago=10)
+        self.assertEqual(fresh["score"], base["score"] + 8)
+        self.assertTrue(fresh["supertrend_fresh_flip"])
+        self.assertEqual(older["score"], base["score"])
+        self.assertFalse(older["supertrend_fresh_flip"])
+        self.assertTrue(any("Fresh SuperTrend green flip" in r
+                            for r in fresh["reasons"]))
+
+    def test_no_flip_bonus_when_red(self):
+        candle = {"open": 100, "high": 103, "low": 99, "close": 101,
+                  "volume": 30000}
+        row = analyze_stock(levels(6500, 3500, rate=102), candle,
+                            coverage_pct=100.0, supertrend_trend=-1,
+                            supertrend_value=105.0,
+                            supertrend_flip_days_ago=0)
+        self.assertFalse(row["supertrend_fresh_flip"])
