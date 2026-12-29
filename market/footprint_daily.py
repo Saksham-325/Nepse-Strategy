@@ -331,21 +331,37 @@ def backtest_footprint(max_days=30):
     """
     dates = contract_dates(limit=max_days + 1)
     signal_days = dates[1:]  # exclude latest: no future candle yet
-    signals = []
+    signals, reversal_signals = [], []
+    cache = {day: analyze_day(day) for day in dates}
     for day in signal_days:
-        for row in analyze_day(day):
+        for row in cache[day]:
             if row["decision"] in ("Buy Setup", "Strong Buy Setup") and row["close"]:
                 signals.append((day, row))
-    if not signals:
+        # Reversal: combine up to 10 days ending on `day`.
+        hist_days = sorted(d for d in dates if d <= day)[-10:]
+        per_symbol = {}
+        for d in hist_days:
+            for row in cache[d]:
+                per_symbol.setdefault(row["symbol"], []).append(row)
+        latest_symbols = {r["symbol"] for r in cache[day]}
+        for symbol, rows_hist in per_symbol.items():
+            if symbol not in latest_symbols or len(rows_hist) < 3:
+                continue
+            combined = combine_multi_day(rows_hist)
+            if combined.get("reversal_candidate") and combined.get("close"):
+                reversal_signals.append((day, combined))
+    if not signals and not reversal_signals:
         return {"contract_days": len(dates), "signals": 0,
                 "next_day_win_rate": None, "five_day_win_rate": None,
-                "avg_next_day_pct": None, "avg_five_day_pct": None}
+                "avg_next_day_pct": None, "avg_five_day_pct": None,
+                "reversal_signals": 0, "reversal_next_day_win_rate": None,
+                "reversal_avg_next_day_pct": None}
 
-    symbols = {row["symbol"] for _, row in signals}
+    symbols = {row["symbol"] for _, row in signals + reversal_signals}
     future = {}
     price_rows = (
         DailyPrice.objects.filter(company__symbol__in=symbols,
-                                  date__gt=min(d for d, _ in signals))
+                                  date__gt=min(d for d, _ in signals + reversal_signals))
         .order_by("company__symbol", "date")
         .values_list("company__symbol", "date", "close")
     )
@@ -369,12 +385,22 @@ def backtest_footprint(max_days=30):
 
     next_win, next_avg = stats(next_returns)
     five_win, five_avg = stats(five_returns)
+    rev_returns = []
+    for day, row in reversal_signals:
+        ahead = [c for d, c in future.get(row["symbol"], []) if d > day]
+        if ahead:
+            rev_returns.append((ahead[0] - row["close"]) / row["close"] * 100)
+    rev_win, rev_avg = stats(rev_returns)
     return {
         "contract_days": len(dates), "signals": len(signals),
         "next_day_samples": len(next_returns),
         "five_day_samples": len(five_returns),
         "next_day_win_rate": next_win, "five_day_win_rate": five_win,
         "avg_next_day_pct": next_avg, "avg_five_day_pct": five_avg,
+        "reversal_signals": len(reversal_signals),
+        "reversal_next_day_samples": len(rev_returns),
+        "reversal_next_day_win_rate": rev_win,
+        "reversal_avg_next_day_pct": rev_avg,
     }
 
 
@@ -394,7 +420,70 @@ def accuracy_summary():
         f"(avg {result['avg_five_day_pct']}%). Past results do not "
         f"guarantee future returns."
     )
+    if result.get("reversal_next_day_samples", 0) >= 10:
+        note += (f" Reversal Watch: {result['reversal_signals']} signals, "
+                 f"next-day win rate {result['reversal_next_day_win_rate']}% "
+                 f"(avg {result['reversal_avg_next_day_pct']}%).")
+    else:
+        note += " Reversal Watch backtest pending (too few signals)."
     return {"contract_days": days, "note": note, "backtest": result}
+
+
+def detect_selling_exhaustion(day_rows, cum_delta_pct, delta_trend,
+                              poc_migration_pct, buy_abs_days):
+    """Selling-exhaustion reversal candidate (lesson 2026-12-29:
+    GHL/JFL Strong Avoid, next day +5.52%/+4.67% top gainers).
+
+    Oversold + volume climax + absorption at lows / delta divergence
+    can mean sellers are exhausted. This NEVER creates a Buy: it only
+    lifts Avoid/Strong Avoid to Watch ("Reversal Watch") until price
+    confirms (close above trigger). Unbacktested until enough samples.
+    Returns (score 0-100, reasons list).
+    """
+    if len(day_rows) < 3:
+        return 0, []
+    latest = day_rows[-1]
+    closes = [r["close"] for r in day_rows if r.get("close")]
+    run_down = ((closes[-1] - closes[0]) / closes[0] * 100
+                if len(closes) >= 2 and closes[0] else 0.0)
+    vol = latest.get("volume_ratio") or 0
+    oversold = cum_delta_pct <= -15 or run_down <= -6
+    climax = vol >= 1.5
+    if not (oversold and climax):
+        return 0, []
+    score, reasons = 0, []
+    if cum_delta_pct <= -25:
+        score += 25; reasons.append(f"Oversold: {len(day_rows)}-day cumulative delta {cum_delta_pct:.1f}%")
+    elif cum_delta_pct <= -15:
+        score += 18; reasons.append(f"Oversold: {len(day_rows)}-day cumulative delta {cum_delta_pct:.1f}%")
+    elif cum_delta_pct <= -8:
+        score += 10
+    if run_down <= -10:
+        score += 15; reasons.append(f"Price already down {abs(run_down):.1f}% in window")
+    elif run_down <= -6:
+        score += 10; reasons.append(f"Price already down {abs(run_down):.1f}% in window")
+    if poc_migration_pct is not None and poc_migration_pct <= -3:
+        score += 10; reasons.append(f"POC down {abs(poc_migration_pct):.1f}% — value washed out")
+    if vol >= 3:
+        score += 20; reasons.append(f"Volume climax {vol:.1f}x average — possible selling exhaustion")
+    elif vol >= 2:
+        score += 15; reasons.append(f"Volume climax {vol:.1f}x average — possible selling exhaustion")
+    elif vol >= 1.5:
+        score += 8; reasons.append(f"Volume {vol:.1f}x average on oversold stock")
+    if latest.get("absorption") == "Buying absorption at lows":
+        score += 15; reasons.append("Buying absorption at lows on climax day")
+    elif buy_abs_days >= 1:
+        score += 8; reasons.append(f"Buying absorption seen on {buy_abs_days} day(s)")
+    # Delta divergence: latest selling much weaker than older days,
+    # or close recovered off the low despite negative delta.
+    if delta_trend >= 15:
+        score += 15; reasons.append(f"Delta divergence: selling pressure easing ({delta_trend:+.1f} pts vs older days)")
+    elif delta_trend >= 8:
+        score += 8; reasons.append(f"Delta divergence: selling pressure easing ({delta_trend:+.1f} pts)")
+    low, high, close = latest.get("candle_low"), latest.get("candle_high"), latest.get("close")
+    if low and high and close and high > low and (close - low) / (high - low) >= 0.55:
+        score += 10; reasons.append("Close recovered to upper half of range despite selling")
+    return min(100, score), reasons
 
 
 MULTI_DAY_WINDOW = 10
@@ -530,6 +619,29 @@ def combine_multi_day(day_rows):
         latest["decision"] = "Watch"
         latest["entry"] = latest["stop"] = latest["target"] = None
         latest["entry_zone"] = None
+    # Selling-exhaustion reversal: Avoid/Strong Avoid -> Watch only.
+    rev_score, rev_reasons = detect_selling_exhaustion(
+        day_rows, cum_delta_pct, delta_trend, poc_migration_pct, buy_abs_days)
+    latest["reversal_score"] = rev_score
+    latest["reversal_candidate"] = bool(
+        rev_score >= 55 and latest["decision"] in ("Avoid", "Strong Avoid"))
+    if latest["reversal_candidate"]:
+        latest["decision"] = "Watch"
+        latest["entry"] = latest["stop"] = latest["target"] = None
+        latest["entry_zone"] = None
+        trigger = latest.get("candle_high")
+        invalid = latest.get("candle_low")
+        latest["reversal_trigger"] = round(trigger, 2) if trigger else None
+        latest["reversal_invalidation"] = round(invalid, 2) if invalid else None
+        latest["reasons"].append(
+            f"Reversal Watch (score {rev_score}): selling exhaustion "
+            "candidate — NOT a buy yet. Confirm only if price closes "
+            f"above trigger {trigger:,.2f}; invalid below {invalid:,.2f}. "
+            "Paper-trade first, backtest pending."
+            if trigger and invalid else
+            f"Reversal Watch (score {rev_score}): selling exhaustion "
+            "candidate — NOT a buy yet, wait for price confirmation.")
+        latest["reasons"].extend(rev_reasons)
     return latest
 
 
@@ -556,7 +668,7 @@ def analyze_multi_day(window=MULTI_DAY_WINDOW):
     return rows, len(dates), window
 
 
-SNAPSHOT_KEY = "daily-footprint-v4"
+SNAPSHOT_KEY = "daily-footprint-v5"
 
 
 def _snapshot_fingerprint():

@@ -299,3 +299,45 @@ class DistributionGateTests(TestCase):
             self.assertIn(label, html)
         self.assertNotIn("Top Candidates", html)
         self.assertNotIn("Paper Buy", html)
+
+
+class SellingExhaustionReversalTests(TestCase):
+    def _day(self, close, delta_pct, vol=1.0, absorption=None, poc=None):
+        qty = 10000
+        buying = int(qty * (50 + delta_pct / 2) / 100)
+        return {"score": 20, "decision": "Strong Avoid", "reasons": [],
+                "total_buying": buying, "total_selling": qty - buying,
+                "total_qty": qty, "trades": 100, "delta": buying - (qty - buying),
+                "delta_pct": delta_pct, "buy_pct": 50, "sell_pct": 50,
+                "poc": poc or close, "close": close,
+                "close_vs_poc_pct": 0, "absorption": absorption,
+                "distribution_risk": False, "volume_ratio": vol,
+                "entry": None, "entry_zone": None, "stop": None,
+                "target": None, "coverage_pct": 100.0,
+                "candle_low": close * 0.97, "candle_high": close * 1.03}
+
+    def test_exhaustion_lifts_strong_avoid_to_watch_not_buy(self):
+        from .footprint_daily import combine_multi_day
+        rows = [self._day(120 - i * 3, -60, poc=120 - i * 3) for i in range(9)]
+        rows.append(self._day(93, -20, vol=4.0,
+                              absorption="Buying absorption at lows", poc=92))
+        combined = combine_multi_day(rows)
+        self.assertTrue(combined["reversal_candidate"])
+        self.assertGreaterEqual(combined["reversal_score"], 55)
+        self.assertEqual(combined["decision"], "Watch")  # never Buy
+        self.assertIsNone(combined["entry"])
+        self.assertTrue(any("Reversal Watch" in r for r in combined["reasons"]))
+        self.assertIsNotNone(combined["reversal_trigger"])
+
+    def test_no_climax_no_reversal(self):
+        from .footprint_daily import combine_multi_day
+        rows = [self._day(120 - i * 3, -60) for i in range(10)]
+        combined = combine_multi_day(rows)  # vol 1.0, no climax
+        self.assertFalse(combined["reversal_candidate"])
+        self.assertIn(combined["decision"], ("Avoid", "Strong Avoid"))
+
+    def test_not_oversold_no_reversal(self):
+        from .footprint_daily import detect_selling_exhaustion
+        rows = [self._day(100, 10, vol=5.0) for _ in range(5)]
+        score, _ = detect_selling_exhaustion(rows, 10.0, 20.0, 2.0, 1)
+        self.assertEqual(score, 0)

@@ -51,7 +51,7 @@
       <td>{% if row.decision == "Strong Buy Setup" or row.decision == "Buy Setup" %}
             <span class="valid">{{ row.decision }}</span>
           {% elif row.decision == "Watch" %}
-            <span class="warn">{{ row.decision }}</span>
+            <span class="warn">{% if row.reversal_candidate %}Reversal Watch{% else %}{{ row.decision }}{% endif %}</span>
           {% else %}
             <span class="invalid">{{ row.decision }}</span>
           {% endif %}</td>
