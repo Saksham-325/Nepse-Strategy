@@ -411,3 +411,66 @@ class SuperTrendGateTests(TestCase):
                             supertrend_value=105.0,
                             supertrend_flip_days_ago=0)
         self.assertFalse(row["supertrend_fresh_flip"])
+
+
+class FibonacciRetracementTests(TestCase):
+    """Alex 2026-12-29 SNORL: swing high 995.95, low 635.21, close 761.
+    Retrace support 0.236 = 720.35, resistance 0.382 = 773.02,
+    next target 0.5 = 815.58."""
+
+    def _snorl_candles(self):
+        candles = [{"high": 900, "low": 850, "close": 880}] * 5
+        candles.append({"high": 995.95, "low": 950, "close": 970})
+        candles += [{"high": 800, "low": 700, "close": 750}] * 10
+        candles.append({"high": 660, "low": 635.21, "close": 650})
+        candles += [{"high": 770, "low": 720, "close": 761}] * 5
+        return candles
+
+    def test_snorl_levels_support_resistance_target(self):
+        from .footprint_daily import fibonacci_retracement
+        fib = fibonacci_retracement(self._snorl_candles(), close=761.0)
+        self.assertEqual(fib["direction"], "downtrend_retracement")
+        self.assertAlmostEqual(fib["levels"]["0.236"], 720.35, places=1)
+        self.assertAlmostEqual(fib["levels"]["0.382"], 773.02, places=1)
+        self.assertAlmostEqual(fib["levels"]["0.500"], 815.58, places=1)
+        self.assertAlmostEqual(fib["support"], 720.35, places=1)
+        self.assertAlmostEqual(fib["resistance"], 773.02, places=1)
+        self.assertAlmostEqual(fib["next_target"], 815.58, places=1)
+        # 761 sits just below 773 resistance: retrace risk, -6.
+        self.assertEqual(fib["score_adjustment"], -6)
+
+    def test_uptrend_pullback_levels(self):
+        from .footprint_daily import fibonacci_retracement
+        candles = [{"high": 110, "low": 100, "close": 105}] * 5
+        candles += [{"high": 200, "low": 180, "close": 195}] * 20
+        fib = fibonacci_retracement(candles, close=176.2)
+        self.assertEqual(fib["direction"], "uptrend_retracement")
+        self.assertAlmostEqual(fib["levels"]["0.236"], 176.4, places=1)
+        self.assertAlmostEqual(fib["levels"]["0.618"], 138.2, places=1)
+
+    def test_small_swing_returns_none(self):
+        from .footprint_daily import fibonacci_retracement
+        candles = [{"high": 105, "low": 100, "close": 102}] * 30
+        self.assertIsNone(fibonacci_retracement(candles, close=102))
+
+    def test_score_adjustment_applied_in_analyze_stock(self):
+        from .footprint_daily import fibonacci_retracement
+        candle = {"open": 750, "high": 770, "low": 740, "close": 761,
+                  "volume": 30000}
+        base = analyze_stock(levels(8000, 2000, rate=755), candle,
+                             coverage_pct=100.0, supertrend_trend=1)
+        fib = fibonacci_retracement(self._snorl_candles(), close=761.0)
+        with_fib = analyze_stock(levels(8000, 2000, rate=755), candle,
+                                 coverage_pct=100.0, supertrend_trend=1,
+                                 fibonacci=fib)
+        self.assertEqual(with_fib["score"], base["score"] - 6)
+        self.assertAlmostEqual(with_fib["fib_support"], 720.35, places=1)
+        self.assertTrue(any("Fibonacci swing" in r
+                            for r in with_fib["reasons"]))
+
+    def test_bounce_from_golden_support_helps(self):
+        from .footprint_daily import fibonacci_retracement
+        # Close just above 0.5 level 815.58.
+        fib = fibonacci_retracement(self._snorl_candles(), close=820.0)
+        self.assertEqual(fib["support_ratio"], "0.500")
+        self.assertGreater(fib["score_adjustment"], 0)

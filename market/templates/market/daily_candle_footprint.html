@@ -40,6 +40,7 @@
       <th>Stock</th><th>Decision</th><th>Score</th><th>Days</th><th>Close</th>
       <th>Buy / Sell %</th><th>Delta %</th><th>{{ window }}D Cum. Delta %</th><th>POC</th>
       <th>Close vs POC</th><th>Volume vs Avg</th><th>SuperTrend 10:2</th>
+      <th>Fibonacci S / R</th>
       <th>Entry / Stop / Target</th><th>Why</th>
     </tr>
   </thead>
@@ -74,6 +75,11 @@
           {% else %}—{% endif %}
           {% if row.supertrend_value %}<br><span class="muted" style="font-size:12px">{{ row.supertrend_value }}</span>{% endif %}
           {% if row.supertrend_fresh_flip %}<br><span class="valid" style="font-size:12px">Fresh flip {{ row.supertrend_flip_days_ago }}d ago</span>{% endif %}</td>
+      <td>{% if row.fib_support or row.fib_resistance %}
+            {% if row.fib_support %}<span class="valid">S {{ row.fib_support }}</span>{% endif %}
+            {% if row.fib_resistance %}<br><span class="invalid">R {{ row.fib_resistance }}</span>{% endif %}
+            {% if row.fib_next_target %}<br><span class="muted" style="font-size:12px">next {{ row.fib_next_target }}</span>{% endif %}
+          {% else %}—{% endif %}</td>
       <td>{% if row.entry %}{{ row.entry }} / {{ row.stop }} / {{ row.target }}
           {% else %}—{% endif %}</td>
       <td style="min-width:260px">
@@ -83,7 +89,7 @@
       </td>
     </tr>
   {% empty %}
-    <tr><td colspan="14">No stock matched. Contract data exists for
+    <tr><td colspan="15">No stock matched. Contract data exists for
     {{ day }}, but the search/filter found nothing.</td></tr>
   {% endfor %}
   </tbody>

@@ -54,9 +54,88 @@ def _absorption(levels, candle):
     return None, low_share, high_share
 
 
+FIB_RATIOS = (0.236, 0.382, 0.5, 0.618, 0.786)
+
+
+def fibonacci_retracement(candles, close=None, lookback=180):
+    """Fibonacci retracement from the major swing (Alex 2026-12-29).
+
+    Swing high/low from the last `lookback` sessions. If the high came
+    before the low, price fell and is retracing up: levels are
+    low + ratio * range (SNORL: high 995.95, low 635.21 -> 0.236 =
+    720.35 support, 0.382 = 773.02, 0.5 = 815.58 target). If the low
+    came first, price rose and may pull back: levels are
+    high - ratio * range. Light help only: small score adjustment,
+    never a gate by itself. Returns None when the swing range is too
+    small (<10%) for levels to mean anything.
+    """
+    rows = [c for c in (candles or []) if c.get("high") and c.get("low")]
+    rows = rows[-lookback:]
+    if len(rows) < 20:
+        return None
+    high_idx = max(range(len(rows)), key=lambda i: rows[i]["high"])
+    low_idx = min(range(len(rows)), key=lambda i: rows[i]["low"])
+    swing_high = float(rows[high_idx]["high"])
+    swing_low = float(rows[low_idx]["low"])
+    rng = swing_high - swing_low
+    if swing_low <= 0 or rng / swing_low < 0.10:
+        return None
+    if close is None:
+        close = float(rows[-1].get("close") or 0) or None
+    downtrend = high_idx < low_idx
+    levels = {}
+    for ratio in FIB_RATIOS:
+        price = swing_low + ratio * rng if downtrend else swing_high - ratio * rng
+        levels[f"{ratio:.3f}"] = round(price, 2)
+    ordered = sorted(levels.items(), key=lambda kv: kv[1])
+    support = support_ratio = resistance = resistance_ratio = None
+    next_target = None
+    if close:
+        below = [(r, v) for r, v in ordered if v < close]
+        above = [(r, v) for r, v in ordered if v >= close]
+        if below:
+            support_ratio, support = below[-1]
+        if above:
+            resistance_ratio, resistance = above[0]
+            if len(above) > 1:
+                next_target = above[1][1]
+    # Small, capped score adjustment (light help, not a decision gate).
+    adjustment = 0
+    zone = None
+    if close and support and 0 <= (close - support) / support <= 0.03:
+        adjustment += 6 if support_ratio in ("0.382", "0.500", "0.618") else 4
+        zone = f"bouncing from {support_ratio} support"
+    if close and resistance and 0 <= (resistance - close) / close <= 0.02:
+        adjustment -= 6
+        zone = f"just below {resistance_ratio} resistance"
+    if close and downtrend and close > levels["0.618"]:
+        adjustment += 3
+        zone = zone or "recovered above 0.618"
+    adjustment = max(-6, min(6, adjustment))
+    if zone is None and close:
+        if support and resistance:
+            zone = f"between {support_ratio} support and {resistance_ratio} resistance"
+        elif resistance:
+            zone = f"below {resistance_ratio} resistance"
+        elif support:
+            zone = f"above {support_ratio} support"
+    return {
+        "swing_high": round(swing_high, 2),
+        "swing_low": round(swing_low, 2),
+        "direction": "downtrend_retracement" if downtrend else "uptrend_retracement",
+        "levels": levels,
+        "support": support, "support_ratio": support_ratio,
+        "resistance": resistance, "resistance_ratio": resistance_ratio,
+        "retrace_target": resistance,
+        "next_target": next_target,
+        "zone": zone,
+        "score_adjustment": adjustment,
+    }
+
+
 def analyze_stock(levels, candle, volume_ratio=None, coverage_pct=None, resistance=None,
                   supertrend_trend=None, supertrend_value=None,
-                  supertrend_flip_days_ago=None):
+                  supertrend_flip_days_ago=None, fibonacci=None):
     """Score one stock's footprint + candle. Returns decision dict."""
     total_buying = sum(l["buying_qty"] for l in levels)
     total_selling = sum(l["selling_qty"] for l in levels)
@@ -148,6 +227,28 @@ def analyze_stock(levels, candle, volume_ratio=None, coverage_pct=None, resistan
         reasons.append(
             f"Fresh SuperTrend green flip {supertrend_flip_days_ago} "
             f"session(s) ago (+{flip_bonus} score)")
+    # Fibonacci light help (Alex 2026-12-29): bounce from a fib
+    # support helps a little; sitting just below fib resistance
+    # (retrace risk, e.g. SNORL 761 under 0.382 = 773, support
+    # 0.236 = 720, next target 0.5 = 815) hurts a little. Capped
+    # +-6, never a hard gate.
+    if fibonacci:
+        adj = fibonacci.get("score_adjustment") or 0
+        score += adj
+        fib_text = (
+            f"Fibonacci swing {fibonacci['swing_low']:,.2f}-"
+            f"{fibonacci['swing_high']:,.2f}: {fibonacci.get('zone') or 'levels'}")
+        if fibonacci.get("support"):
+            fib_text += (f"; retrace support {fibonacci['support']:,.2f} "
+                         f"({fibonacci['support_ratio']})")
+        if fibonacci.get("resistance"):
+            fib_text += (f"; resistance/target {fibonacci['resistance']:,.2f} "
+                         f"({fibonacci['resistance_ratio']})")
+        if fibonacci.get("next_target"):
+            fib_text += f"; if that breaks, next {fibonacci['next_target']:,.2f}"
+        if adj:
+            fib_text += f" ({adj:+d} score)"
+        reasons.append(fib_text)
     score = max(0, min(100, round(score)))
     liquid = trades >= MIN_TRADES and total_qty >= MIN_QTY
     coverage_ok = coverage_pct is None or 95 <= coverage_pct <= 105
@@ -233,6 +334,11 @@ def analyze_stock(levels, candle, volume_ratio=None, coverage_pct=None, resistan
         "supertrend_flip_days_ago": supertrend_flip_days_ago,
         "supertrend_fresh_flip": bool(flip_bonus),
         "resistance": round(resistance, 2) if resistance else None,
+        "fibonacci": fibonacci,
+        "fib_support": fibonacci.get("support") if fibonacci else None,
+        "fib_resistance": fibonacci.get("resistance") if fibonacci else None,
+        "fib_next_target": fibonacci.get("next_target") if fibonacci else None,
+        "fib_zone": fibonacci.get("zone") if fibonacci else None,
         "volume_ratio": round(volume_ratio, 2) if volume_ratio else None,
         "entry": entry, "entry_zone": entry_zone, "stop": stop, "target": target,
         "coverage_pct": round(coverage_pct, 2) if coverage_pct is not None else None,
@@ -348,6 +454,11 @@ def analyze_day(day):
             st_by_company[company_id] = (last["trend"], last["value"],
                                          flip_days_ago)
 
+    fib_by_company = {
+        cid: fibonacci_retracement(candles)
+        for cid, candles in hist.items()
+    }
+
     results = []
     for company_id, trades in trades_by_company.items():
         company = companies.get(company_id)
@@ -379,7 +490,8 @@ def analyze_day(day):
                             resistance=resistance,
                             supertrend_trend=st_trend,
                             supertrend_value=st_value,
-                            supertrend_flip_days_ago=st_flip)
+                            supertrend_flip_days_ago=st_flip,
+                            fibonacci=fib_by_company.get(company_id))
         if price and price.date != day:
             row["reasons"].append(
                 f"No candle stored on {day.isoformat()} — close/entry "
@@ -751,7 +863,7 @@ def analyze_multi_day(window=MULTI_DAY_WINDOW):
     return rows, len(dates), window
 
 
-SNAPSHOT_KEY = "daily-footprint-v6"
+SNAPSHOT_KEY = "daily-footprint-v7"
 
 
 def _snapshot_fingerprint():
