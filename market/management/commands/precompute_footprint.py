@@ -15,7 +15,7 @@ class Command(BaseCommand):
     help = "Precompute Daily Candle Footprint snapshot (fast page load)"
 
     def handle(self, *args, **options):
-        payload = refresh_snapshot()
+        payload = refresh_snapshot(progress=lambda m: self.stdout.write(m))
         return CommandResult(
             f"Daily Footprint snapshot ready: {len(payload['rows'])} stocks, "
             f"{payload['days_available']} of {payload['window']} days, "

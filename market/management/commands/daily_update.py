@@ -14,6 +14,9 @@ from .import_floorsheet import CommandResult
 
 STEPS = [
     ("update_daily", "Updating daily prices"),
+    # Official NEPSE/sector index OHLC (published index points).
+    ("import_index_history", "Importing official NEPSE/sector indices",
+     {"pages": 2, "size": 50}),
     # save_contracts: contract rows power the order-flow footprint;
     # without them only broker summaries are stored and past-day
     # footprint stays empty.

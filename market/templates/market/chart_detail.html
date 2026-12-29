@@ -4,16 +4,23 @@
 <script src="https://unpkg.com/lightweight-charts@4.2.0/dist/lightweight-charts.standalone.production.js"></script>
 {% endblock %}
 {% block content %}
+{% if is_index %}
+<div style="display:flex;gap:8px;flex-wrap:wrap;margin:14px 0">
+  {% for value, label in links %}
+  <a class="badge" href="{% url 'market_charts' value %}" {% if value == slug %}style="background:#14532d"{% endif %}>{{ label }}</a>
+  {% endfor %}
+</div>
+{% endif %}
 <h1>{{ company.symbol }} <span style="color:#94a3b8;font-size:16px">{{ company.name }}</span></h1>
-{% if latest %}<p>Last close <strong>Rs. {{ latest.close }}</strong> on {{ latest.date }} &middot; Volume {{ latest.volume }}</p>{% endif %}
+{% if latest %}<p>Last close <strong>{% if not is_index %}Rs. {% endif %}{{ latest.close }}</strong> on {{ latest.date }} &middot; Volume {{ latest.volume }}{% if is_index %} &middot; {{ latest.change_pct }}% &middot; Advances {{ latest.advances }} &middot; Declines {{ latest.declines }} &middot; {{ constituents }} constituents &middot; Official index candles; footprint levels estimated from constituent stock trades &middot; 10-day footprint sentiment <strong>{{ sentiment.label }}</strong>{% if sentiment.cum_delta_pct is not None %} (cumulative delta {{ sentiment.cum_delta_pct }}%, buying-dominant {{ sentiment.positive_days }}/{{ sentiment.days }} days){% endif %}{% endif %}</p>{% endif %}
 {% if short_history %}<p style="color:#f59e0b">Only {{ candle_count }} candle{{ candle_count|pluralize }} stored for this stock — history is short (new listing or history not imported yet), so support/resistance and signals are limited. Import history to fill older candles.</p>{% endif %}
 
 <div style="display:flex;gap:8px;margin:12px 0">
   <button class="tf-btn" data-tf="daily">Daily</button>
   <button class="tf-btn" data-tf="weekly">Weekly</button>
   <button class="tf-btn" data-tf="monthly">Monthly</button>
-  <button class="adj-btn" data-adj="1">Adjusted</button>
-  <button class="adj-btn" data-adj="0">Raw</button>
+  {% if not is_index %}<button class="adj-btn" data-adj="1">Adjusted</button>
+  <button class="adj-btn" data-adj="0">Raw</button>{% endif %}
   <button id="fullscreen-btn" style="margin-left:auto">Full Screen</button>
 </div>
 <p id="chart-status">Loading chart...</p>
@@ -30,11 +37,44 @@
 </div>
 </div>
 {% if adjustments %}<p style="color:#f59e0b;font-size:13px">Bonus/right adjustment detected on {% for a in adjustments %}{{ a.date }} ({{ a.gap_pct }}%){% if not forloop.last %}, {% endif %}{% endfor %} — older candles are scaled so there is no fake fall. Footprint prices are the actual traded prices of that day.</p>{% endif %}
-<p style="color:#94a3b8;font-size:13px">Click any candle: its order-flow footprint (selling vs buying quantity at each price) opens at the top right.</p>
+{% if is_index %}<p style="color:#94a3b8;font-size:13px">Click any candle: its order-flow footprint (selling vs buying quantity by estimated index level) opens at the top right, same as a stock chart. Levels are estimated from constituent stock trades inside the official candle range.</p>{% else %}<p style="color:#94a3b8;font-size:13px">Click any candle: its order-flow footprint (selling vs buying quantity at each price) opens at the top right.</p>{% endif %}
 <p style="color:#94a3b8;font-size:13px">Green line = support zone, red line = resistance zone.
 Arrows mark recent big candles with strong volume; B/S labels show estimated buyer/seller pressure.</p>
 
 
+{% if is_index %}
+<h2>{{ title }} Footprint Table (Constituent Floorsheet)</h2>
+{% if footprint %}
+<p>Latest floorsheet day: <strong>{{ footprint.date }}</strong> &mdash;
+<strong>{{ footprint.sentiment.dominant }} dominant</strong> &middot;
+Buying {{ footprint.sentiment.total_buying }} ({{ footprint.sentiment.buy_pct }}%) &middot;
+Selling {{ footprint.sentiment.total_selling }} ({{ footprint.sentiment.sell_pct }}%) &middot;
+Delta {{ footprint.sentiment.delta }} ({{ footprint.sentiment.delta_pct }}%) &middot;
+Advances {{ footprint.sentiment.advances }} / Declines {{ footprint.sentiment.declines }} / Unchanged {{ footprint.sentiment.unchanged }}
+of {{ footprint.sentiment.constituents_traded }} traded constituents.</p>
+<p style="color:#94a3b8">Same format as a stock footprint table. Estimated index
+levels from constituent stock trades, bucketed inside the official candle
+low&ndash;high. The highlighted row is the POC &mdash; the level where the most
+quantity changed hands.
+{% if footprint.sentiment.divergence %}<strong>{{ footprint.sentiment.divergence }}.</strong>{% endif %}</p>
+<table style="border-collapse:collapse;width:100%;max-width:820px">
+  <tr style="color:#94a3b8;text-align:left"><th style="padding:6px">Estimated Index Level</th><th style="color:#f472b6">Selling Qty</th><th style="color:#4ade80">Buying Qty</th><th>Quantity</th><th>Trades</th><th style="width:35%"></th></tr>
+  {% for level in footprint.levels %}
+  <tr{% if level.is_poc %} style="outline:2px solid #facc15;outline-offset:-2px"{% endif %}>
+    <td style="padding:4px 6px">{{ level.rate }}{% if level.is_poc %} <strong style="color:#facc15">POC</strong>{% endif %}</td>
+    <td>{{ level.selling_qty }}</td>
+    <td>{{ level.buying_qty }}</td>
+    <td>{{ level.quantity }}</td>
+    <td>{{ level.trades }}</td>
+    <td><div style="height:12px;border-radius:4px;background:#2563eb;width:{{ level.width_pct }}%"></div></td>
+  </tr>
+  {% endfor %}
+</table>
+{% else %}
+<p style="color:#94a3b8">Constituent floorsheet footprint will appear here after the
+daily update imports contract-level floorsheet data.</p>
+{% endif %}
+{% else %}
 <h2>Order Flow (Floorsheet)</h2>
 {% if footprint %}
 <p>Latest floorsheet day: <strong>{{ footprint.date }}</strong> &mdash; quantity traded at each price level.
@@ -54,9 +94,37 @@ The longest bar is the price where the most shares changed hands.</p>
 <p style="color:#94a3b8">Floorsheet footprint data for {{ company.symbol }} will appear here after the
 daily update imports contract-level floorsheet data. No data is shown until real trades are stored.</p>
 {% endif %}
+{% endif %}
+
+{% if is_index %}
+<h2>10-Day Footprint / Market Overview Table</h2>
+<p class="muted">Tick-rule buying/selling summed from constituent floorsheet
+contracts. Buyer sentiment vs seller sentiment per day; delta positive =
+buyers aggressive.</p>
+<div style="overflow-x:auto"><table>
+<thead><tr><th>Date</th><th>Buy %</th><th>Sell %</th><th>Delta %</th>
+<th>Buy Qty</th><th>Sell Qty</th><th>CVD (10D)</th><th>Imbalance</th><th>Sentiment</th></tr></thead>
+<tbody>
+{% for row in table %}
+<tr><td>{{ row.date }}</td>
+<td class="valid">{{ row.buy_pct }}%</td>
+<td class="invalid">{{ row.sell_pct }}%</td>
+<td>{% if row.delta_pct > 0 %}<span class="valid">+{{ row.delta_pct }}%</span>{% elif row.delta_pct < 0 %}<span class="invalid">{{ row.delta_pct }}%</span>{% else %}0%{% endif %}</td>
+<td>{{ row.buy_qty }}</td><td>{{ row.sell_qty }}</td>
+<td>{{ row.cvd }}</td><td>{{ row.imbalance }}:1</td>
+<td>{% if row.divergence %}<span title="{{ row.divergence }}">Divergence · </span>{% endif %}{% if row.delta > 0 %}<span class="valid">Buyers</span>{% elif row.delta < 0 %}<span class="invalid">Sellers</span>{% else %}Balanced{% endif %}</td></tr>
+{% empty %}
+<tr><td colspan="9">No constituent floorsheet contract data stored yet.</td></tr>
+{% endfor %}
+</tbody></table></div>
+{% endif %}
 
 <script>
 const symbol = "{{ company.symbol }}";
+const embeddedCandles = {{ embedded_candles_json|default:"null"|safe }};
+const footprintBase = "{{ footprint_url|default:'' }}" || `/api/charts/${symbol}/footprint/`;
+const isIndex = {{ is_index|yesno:"true,false" }};
+let loadedCandles = [];
 const zones = {{ zones_json|safe }};
 const bigMarkers = {{ markers_json|safe }};
 const el = document.getElementById("chart");
@@ -151,12 +219,46 @@ zones.forEach(z => candleSeries.createPriceLine({
   title: (z.kind === "support" ? "Support " : "Resistance ") + z.price,
 }));
 let currentTf = "daily"; let adjustedMode = "1";
+function resampleEmbedded(timeframe) {
+  if (timeframe === "daily") return embeddedCandles;
+  const grouped = new Map();
+  embeddedCandles.forEach(c => {
+    const d = new Date(c.time + "T00:00:00Z");
+    let key;
+    if (timeframe === "weekly") {
+      const monday = new Date(d);
+      monday.setUTCDate(d.getUTCDate() - ((d.getUTCDay() + 6) % 7));
+      key = monday.toISOString().slice(0, 10);
+    } else {
+      key = c.time.slice(0, 8) + "01";
+    }
+    const g = grouped.get(key);
+    if (!g) {
+      grouped.set(key, { time: key, open: c.open, high: c.high,
+                         low: c.low, close: c.close, volume: c.volume });
+    } else {
+      g.high = Math.max(g.high, c.high);
+      g.low = Math.min(g.low, c.low);
+      g.close = c.close;
+      g.volume += c.volume;
+    }
+  });
+  return [...grouped.values()];
+}
 async function loadChart(timeframe) { currentTf = timeframe;
   statusEl.textContent = "Loading chart...";
-  const limits = { daily: 500, weekly: 300, monthly: 200 };
-  const res = await fetch(`/api/candles/${symbol}/?timeframe=${timeframe}&limit=${limits[timeframe]}&light=1&adjusted=${adjustedMode}`);
-  const data = await res.json();
-  const candles = data.candles || data;
+  let candles;
+  if (embeddedCandles) {
+    // Index/sector: official daily candles embedded by the server,
+    // weekly/monthly resampled here — same chart, no extra fetch.
+    candles = resampleEmbedded(timeframe);
+  } else {
+    const limits = { daily: 500, weekly: 300, monthly: 200 };
+    const res = await fetch(`/api/candles/${symbol}/?timeframe=${timeframe}&limit=${limits[timeframe]}&light=1&adjusted=${adjustedMode}`);
+    const data = await res.json();
+    candles = data.candles || data;
+  }
+  loadedCandles = candles;
   candleSeries.setData(candles.map(c => ({ time: c.time, open: c.open, high: c.high, low: c.low, close: c.close })));
   volumeSeries.setData(candles.map(c => ({
     time: c.time, value: c.volume,
@@ -258,7 +360,17 @@ async function loadFootprint(day) {
   fpTitle.textContent = `${symbol} Order Flow`;
   fpBody.innerHTML = "Loading footprint...";
   try {
-    const res = await fetch(`/api/charts/${symbol}/footprint/${day ? "?date=" + day : ""}`);
+    let fpUrl = footprintBase;
+    if (day) {
+      fpUrl += "?date=" + day;
+      const hint = loadedCandles.find(c => c.time === day) ||
+        (embeddedCandles || []).find(c => c.time === day);
+      if (hint && footprintBase.includes("index-footprint")) {
+        fpUrl += `&open=${hint.open}&high=${hint.high}&low=${hint.low}` +
+                 `&close=${hint.close}&volume=${hint.volume}`;
+      }
+    }
+    const res = await fetch(fpUrl);
     const d = await res.json();
     fpTitle.textContent = `${d.symbol || symbol} · ${d.date || day || ""}`;
     const c = d.candle;
@@ -273,7 +385,7 @@ async function loadFootprint(day) {
     const maxTotal = Math.max(...d.levels.map(l => l.total_qty));
     let rows = "";
     d.levels.forEach(l => {
-      const hl = l.total_qty === maxTotal ? "outline:2px solid #facc15;outline-offset:-2px;" : "";
+      const hl = (l.is_poc || l.total_qty === maxTotal) ? "outline:2px solid #facc15;outline-offset:-2px;" : "";
       rows += `<tr style="${hl}">${fpCell(l.selling_qty, l.selling_intensity, "244,114,182")}
         ${fpCell(l.buying_qty, l.buying_intensity, "74,222,128")}
         <td style="padding:0 4px;height:${rowH}px;text-align:right;color:#cbd5e1;white-space:nowrap">${l.rate.toLocaleString()}</td></tr>`;
@@ -296,8 +408,8 @@ async function loadFootprint(day) {
       Total Selling <span style="color:#ef4444">${d.total_selling.toLocaleString()}</span> ·
       Total Buying <span style="color:#22c55e">${d.total_buying.toLocaleString()}</span><br>
       Delta <strong style="color:${deltaColor}">${d.delta.toLocaleString()}</strong>
-      · Trades ${d.trades.toLocaleString()}</div>
-      <div style="color:#64748b;margin-top:4px">Side classified by tick rule from floorsheet trades.</div>`;
+      · Trades ${d.trades.toLocaleString()}${d.advances !== undefined ? `<br>Advances ${d.advances} · Declines ${d.declines} · Unchanged ${d.unchanged}` : ""}</div>
+      <div style="color:#64748b;margin-top:4px">${d.estimated_levels ? "Estimated index levels from constituent trades, inside the official candle range. Highlighted row = POC. " : ""}Side classified by tick rule from floorsheet trades.</div>`;
   } catch (e) {
     fpBody.innerHTML = "Could not load footprint. Please try again.";
   }

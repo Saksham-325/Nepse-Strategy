@@ -53,7 +53,7 @@ def _absorption(levels, candle):
     return None, low_share, high_share
 
 
-def analyze_stock(levels, candle, volume_ratio=None, coverage_pct=None):
+def analyze_stock(levels, candle, volume_ratio=None, coverage_pct=None, resistance=None):
     """Score one stock's footprint + candle. Returns decision dict."""
     total_buying = sum(l["buying_qty"] for l in levels)
     total_selling = sum(l["selling_qty"] for l in levels)
@@ -137,6 +137,23 @@ def analyze_stock(levels, candle, volume_ratio=None, coverage_pct=None):
     if not liquid:
         reasons.append(f"Low liquidity ({trades} trades) — decision capped at Watch")
 
+    # DISTRIBUTION GATE (lesson 2026-12-29: PRVU/HBL/LSL Strong Buy,
+    # next day -2.89%/-1.16%/-3.18%): buying delta on a volume spike
+    # AT resistance with price rejection is distribution (selling into
+    # strength), not accumulation. Never Strong/Buy in that case.
+    distribution_risk = False
+    if candle and volume_ratio and volume_ratio >= 2.5:
+        rng = candle["high"] - candle["low"]
+        close_pos = (candle["close"] - candle["low"]) / rng if rng > 0 else 1.0
+        upper_wick = (candle["high"] - max(candle["open"], candle["close"])) / rng if rng > 0 else 0.0
+        near_resistance = bool(resistance and candle["high"] >= resistance * 0.98)
+        rejection = close_pos <= 0.60 or upper_wick >= 0.40 or absorption == "Selling absorption at highs"
+        if near_resistance and rejection:
+            distribution_risk = True
+            reasons.append(
+                f"Distribution risk: volume {volume_ratio:.1f}x spike at "
+                f"resistance {resistance:,.1f} with price rejection — "
+                "buying delta here can be selling into strength, capped at Watch")
     if score >= 75:
         decision = "Strong Buy Setup"
     elif score >= 62:
@@ -147,7 +164,7 @@ def analyze_stock(levels, candle, volume_ratio=None, coverage_pct=None):
         decision = "Avoid"
     else:
         decision = "Strong Avoid"
-    if (not liquid or not coverage_ok) and decision in ("Strong Buy Setup", "Buy Setup"):
+    if (not liquid or not coverage_ok or distribution_risk) and decision in ("Strong Buy Setup", "Buy Setup"):
         decision = "Watch"
 
     entry = stop = target = None
@@ -171,7 +188,8 @@ def analyze_stock(levels, candle, volume_ratio=None, coverage_pct=None):
         "poc": poc, "close": close,
         "close_vs_poc_pct": round((close - poc) / poc * 100, 2)
         if poc and close else None,
-        "absorption": absorption,
+        "absorption": absorption, "distribution_risk": distribution_risk,
+        "resistance": round(resistance, 2) if resistance else None,
         "volume_ratio": round(volume_ratio, 2) if volume_ratio else None,
         "entry": entry, "entry_zone": entry_zone, "stop": stop, "target": target,
         "coverage_pct": round(coverage_pct, 2) if coverage_pct is not None else None,
@@ -251,10 +269,13 @@ def analyze_day(day):
             company_id__in=trades_by_company,
             date__lt=day, date__gte=day - timedelta(days=45))
         .order_by("company_id", "date")
-        .values_list("company_id", "volume")
+        .values_list("company_id", "volume", "high")
     )
-    for company_id, volume in vol_rows.iterator(chunk_size=5000):
+    recent_highs = {}
+    for company_id, volume, high in vol_rows.iterator(chunk_size=5000):
         recent_volumes.setdefault(company_id, []).append(volume or 0)
+        if high:
+            recent_highs.setdefault(company_id, []).append(float(high))
 
     results = []
     for company_id, trades in trades_by_company.items():
@@ -281,7 +302,9 @@ def analyze_day(day):
         coverage = None
         if price and price.date == day and candle and candle["volume"]:
             coverage = sum(q for _, q in trades) / candle["volume"] * 100
-        row = analyze_stock(levels, candle, volume_ratio, coverage_pct=coverage)
+        resistance = max(recent_highs.get(company_id, [])[-60:]) if recent_highs.get(company_id) else None
+        row = analyze_stock(levels, candle, volume_ratio, coverage_pct=coverage,
+                            resistance=resistance)
         if price and price.date != day:
             row["reasons"].append(
                 f"No candle stored on {day.isoformat()} — close/entry "
@@ -483,6 +506,24 @@ def combine_multi_day(day_rows):
         anchor = min(poc, latest["candle_low"]) if poc and latest.get("candle_low") else (poc or close)
         latest["stop"] = round(min(anchor, entry) * 0.98, 2)
         latest["target"] = round(max((latest.get("candle_high") or close) * 1.05, entry * 1.08), 2)
+    # Distribution gate must survive combination, plus extended-run
+    # gate: price already ran >=8% in window + latest volume spike
+    # >=2.5x = late chasing / distribution, cap at Watch.
+    closes = [r["close"] for r in day_rows if r.get("close")]
+    run_up = (closes[-1] - closes[0]) / closes[0] * 100 if len(closes) >= 2 and closes[0] else 0.0
+    latest_vol = day_rows[-1].get("volume_ratio") or 0
+    if run_up >= 8 and latest_vol >= 2.5 and latest["decision"] in ("Strong Buy Setup", "Buy Setup"):
+        latest["decision"] = "Watch"
+        latest["distribution_risk"] = True
+        latest["reasons"].append(
+            f"Distribution risk: price already up {run_up:.1f}% in {days_used} days "
+            f"with {latest_vol:.1f}x volume spike — extended, capped at Watch")
+        latest["entry"] = latest["stop"] = latest["target"] = None
+        latest["entry_zone"] = None
+    if day_rows[-1].get("distribution_risk") and latest["decision"] in ("Strong Buy Setup", "Buy Setup"):
+        latest["decision"] = "Watch"
+        latest["entry"] = latest["stop"] = latest["target"] = None
+        latest["entry_zone"] = None
     # Coverage/liquidity cap must survive multi-day combination.
     if any("incomplete data" in r or "Low liquidity" in r for r in latest["reasons"]) \
             and decision in ("Strong Buy Setup", "Buy Setup"):
@@ -515,7 +556,7 @@ def analyze_multi_day(window=MULTI_DAY_WINDOW):
     return rows, len(dates), window
 
 
-SNAPSHOT_KEY = "daily-footprint-v3"
+SNAPSHOT_KEY = "daily-footprint-v4"
 
 
 def _snapshot_fingerprint():
@@ -542,9 +583,13 @@ def compute_snapshot_payload():
     }
 
 
-def refresh_snapshot():
+def refresh_snapshot(progress=None):
     """Compute and store the Daily Footprint snapshot. Returns payload."""
+    if progress:
+        progress("Computing Daily Footprint snapshot...")
     payload = compute_snapshot_payload()
+    if progress:
+        progress(f"Computed {len(payload.get('rows', []))} stocks; saving snapshot...")
     PrecomputedSnapshot.objects.update_or_create(
         key=SNAPSHOT_KEY,
         defaults={"fingerprint": _snapshot_fingerprint(), "payload": payload},

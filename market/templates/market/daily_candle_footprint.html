@@ -26,9 +26,8 @@
          style="padding:10px 14px;border-radius:8px;border:1px solid #334155;background:#0f172a;color:#e2e8f0;min-width:240px">
   <select name="decision"
           style="padding:10px 14px;border-radius:8px;border:1px solid #334155;background:#0f172a;color:#e2e8f0">
-    <option value="">All decisions ({{ total_rows }})</option>
-    {% for d in decisions %}
-    <option value="{{ d }}" {% if decision == d %}selected{% endif %}>{{ d }}</option>
+    {% for value, label, count in filters %}
+    <option value="{{ value }}" {% if decision == value %}selected{% endif %}>{{ label }} ({{ count }})</option>
     {% endfor %}
   </select>
   <button type="submit" style="padding:10px 18px;border-radius:8px;border:0;background:#16a34a;color:white;font-weight:700;cursor:pointer">Filter</button>

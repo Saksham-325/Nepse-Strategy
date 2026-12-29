@@ -1,0 +1,49 @@
+{% extends "market/base.html" %}
+{% block title %}New Stocks | NEPSE Intelligence Pro{% endblock %}
+{% block content %}
+<div class="hero">
+  <h1>New Stocks</h1>
+  <p>Stocks listed under 1.5 years ago (verified first trade or
+  complete stored history). Click a symbol to open its chart.
+  {% if latest %}Data as of {{ latest }}.{% endif %}</p>
+</div>
+<div style="overflow-x:auto"><table>
+<thead><tr><th>Stock</th><th>Sector</th><th>First Trade</th><th>Age</th>
+<th>Candles</th><th>Close</th><th>Change %</th></tr></thead>
+<tbody>
+{% for row in rows %}
+<tr>
+<td><a href="{% url 'chart_detail' row.symbol %}">{{ row.symbol }}</a><br>
+<span class="muted" style="font-size:12px">{{ row.name }}</span></td>
+<td>{{ row.sector }}</td><td>{{ row.first_candle }}</td>
+<td>{{ row.age_days }} days</td>
+<td>{{ row.candles }}{% if row.incomplete %}<br>
+<span class="warn" style="font-size:12px">History incomplete — backfill needed</span>{% endif %}</td>
+<td>{% if row.close %}{{ row.close|floatformat:1 }}{% else %}—{% endif %}</td>
+<td>{% if row.per_change is not None %}{{ row.per_change }}%{% else %}—{% endif %}</td></tr>
+{% empty %}
+<tr><td colspan="7">No verified new stocks found.</td></tr>
+{% endfor %}
+</tbody></table></div>
+{% if pending %}
+<h2>Pending Verification</h2>
+<p class="muted">Stored history too short or incomplete to prove these
+are really new listings (an old stock with missing history looks the
+same), so they are not shown as new until history is backfilled and
+verified.</p>
+<div style="overflow-x:auto"><table>
+<thead><tr><th>Stock</th><th>Sector</th><th>First Stored Candle</th>
+<th>Candles</th><th>Close</th><th>Change %</th></tr></thead>
+<tbody>
+{% for row in pending %}
+<tr>
+<td><a href="{% url 'chart_detail' row.symbol %}">{{ row.symbol }}</a><br>
+<span class="muted" style="font-size:12px">{{ row.name }}</span></td>
+<td>{{ row.sector }}</td><td>{{ row.first_candle }}</td>
+<td>{{ row.candles }}</td>
+<td>{% if row.close %}{{ row.close|floatformat:1 }}{% else %}—{% endif %}</td>
+<td>{% if row.per_change is not None %}{{ row.per_change }}%{% else %}—{% endif %}</td></tr>
+{% endfor %}
+</tbody></table></div>
+{% endif %}
+{% endblock %}

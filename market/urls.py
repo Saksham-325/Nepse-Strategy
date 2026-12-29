@@ -1,6 +1,6 @@
 from django.urls import path
 
-from . import views
+from . import final_complete, views
 
 urlpatterns = [
     path("", views.dashboard, name="dashboard"),
@@ -12,7 +12,15 @@ urlpatterns = [
     path("charts/<path:symbol>/", views.chart_detail, name="chart_detail"),
     path("market/daily-candle-footprint/", views.daily_candle_footprint,
          name="daily_candle_footprint"),
+    path("market/charts/<slug:slug>/", final_complete.market_charts,
+         name="market_charts"),
+    path("market/new-stocks/", final_complete.new_stocks,
+         name="new_stocks"),
     path("api/charts/<path:symbol>/footprint/", views.footprint_api, name="footprint_api"),
+    path("api/index-candles/<slug:slug>/", final_complete.index_candles_api,
+         name="index_candles_api"),
+    path("api/index-footprint/<slug:slug>/",
+         final_complete.index_footprint_api, name="index_footprint_api"),
     path("broker-zone/", views.broker_zone, name="broker_zone"),
     path("events/", views.events, name="events"),
     path("case-studies/", views.case_studies, name="case_studies"),

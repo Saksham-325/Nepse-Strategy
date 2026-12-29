@@ -180,17 +180,15 @@ def chronological_trades(rows):
     return [(r, q) for _, _, r, q in sorted(rows, key=_key)]
 
 
-def aggregate_footprint(trades, day_open=None):
-    """Tick-rule footprint from ordered trades [(rate, quantity), ...].
+def classify_trades(trades, day_open=None):
+    """Chronological trades -> [(rate, qty, side)] tick-rule classified.
 
-    Aggressor side: rate above previous trade = buying, below =
-    selling, equal carries the previous side. First trade compares
-    to the day open when available, else counts as buying.
-    Returns price levels (descending) with selling/buying quantity.
+    Classify ONCE on the full sequence. Subsets (e.g. bulk/cross
+    removed for adjusted delta) must keep these sides: re-running
+    the tick rule on a filtered sequence flips sides because the
+    previous-rate comparison jumps over removed trades.
     """
-    levels = {}
-    prev_rate = None
-    side = "buying"
+    classified, prev_rate, side = [], None, "buying"
     for rate, quantity in trades:
         rate = float(rate)
         if prev_rate is None:
@@ -201,6 +199,23 @@ def aggregate_footprint(trades, day_open=None):
         elif rate < prev_rate:
             side = "selling"
         prev_rate = rate
+        classified.append((rate, int(quantity), side))
+    return classified
+
+
+def aggregate_footprint(trades, day_open=None):
+    """Tick-rule footprint from ordered trades [(rate, quantity), ...].
+
+    Aggressor side: rate above previous trade = buying, below =
+    selling, equal carries the previous side. First trade compares
+    to the day open when available, else counts as buying.
+    Returns price levels (descending) with selling/buying quantity.
+    """
+    levels = {}
+    # Accept (rate, qty) or pre-classified (rate, qty, side).
+    classified = (trades if trades and len(trades[0]) == 3
+                  else classify_trades(trades, day_open=day_open))
+    for rate, quantity, side in classified:
         level = levels.setdefault(
             rate, {"rate": rate, "selling_qty": 0, "buying_qty": 0, "trades": 0})
         level[side + "_qty"] += int(quantity)

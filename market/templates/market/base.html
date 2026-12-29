@@ -58,6 +58,7 @@ table{width:100%;border-collapse:collapse;background:var(--panel2);border-radius
 </div>
 <span class="nav-group-label">Tools</span>
 <a href="{% url 'charts_home' %}" class="{% if request.resolver_match.url_name == 'charts_home' %}active{% endif %}">Charts</a>
+<a href="{% url 'new_stocks' %}" class="{% if request.resolver_match.url_name == 'new_stocks' %}active{% endif %}">New Stocks</a>
 <a href="{% url 'daily_candle_footprint' %}" class="{% if request.resolver_match.url_name == 'daily_candle_footprint' %}active{% endif %}">Daily Footprint</a>
 <a href="{% url 'broker_zone' %}" class="{% if request.resolver_match.url_name == 'broker_zone' %}active{% endif %}">Broker Zone</a>
 <span class="nav-group-label">Strategy</span>

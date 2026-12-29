@@ -255,3 +255,47 @@ class FootprintExactnessTests(TestCase):
         self.assertEqual([r for r, q in trades], [101, 102, 103])
         lv = aggregate_footprint(trades, day_open=100)
         self.assertEqual(sum(l["buying_qty"] for l in lv), 300)
+
+
+class DistributionGateTests(TestCase):
+    """2026-12-29 lesson: PRVU/HBL/LSL Strong Buy at resistance on a
+    volume spike fell next day. Gate must cap such rows at Watch."""
+
+    def test_spike_at_resistance_with_rejection_caps_watch(self):
+        candle = {"open": 195, "high": 203, "low": 192, "close": 198, "volume": 500000}
+        row = analyze_stock(levels(8000, 2000, rate=200), candle,
+                            volume_ratio=4.88, coverage_pct=100.0,
+                            resistance=202.0)
+        self.assertTrue(row["distribution_risk"])
+        self.assertEqual(row["decision"], "Watch")
+        self.assertIsNone(row["entry"])
+
+    def test_spike_below_resistance_not_gated(self):
+        candle = {"open": 100, "high": 106, "low": 99, "close": 105, "volume": 30000}
+        row = analyze_stock(levels(8000, 2000, rate=102), candle,
+                            volume_ratio=3.0, coverage_pct=100.0,
+                            resistance=150.0)
+        self.assertFalse(row["distribution_risk"])
+
+    def test_six_filters_only_with_counts(self):
+        from django.test import RequestFactory
+        from unittest.mock import patch
+        rows = [{"symbol": s, "name": s, "decision": d, "score": 50,
+                 "days_used": 10, "close": 100, "buy_pct": 50, "sell_pct": 50,
+                 "delta_pct": 0, "cum_delta_pct": 0, "poc": 100,
+                 "close_vs_poc_pct": 0, "volume_ratio": 1, "entry": None,
+                 "stop": None, "target": None, "reasons": []}
+                for s, d in [("AAA", "Strong Buy Setup"), ("BBB", "Watch"),
+                             ("CCC", "Strong Avoid")]]
+        snap = {"day": "2026-12-28", "rows": rows, "days_available": 10,
+                "window": 10, "accuracy": {"note": "x"}}
+        with patch("market.footprint_daily.get_snapshot", return_value=snap):
+            from .views import daily_candle_footprint
+            resp = daily_candle_footprint(
+                RequestFactory().get("/x/?decision=Watch"))
+        html = resp.content.decode()
+        for label in ["All Decisions (3)", "Strong Buy (1)", "Buy (0)",
+                      "Watch (1)", "Avoid (0)", "Strong Avoid (1)"]:
+            self.assertIn(label, html)
+        self.assertNotIn("Top Candidates", html)
+        self.assertNotIn("Paper Buy", html)

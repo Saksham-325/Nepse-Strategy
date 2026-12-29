@@ -383,3 +383,38 @@ class PrecomputedSnapshot(models.Model):
 
     def __str__(self):
         return f"{self.key} @ {self.fingerprint}"
+
+
+class IndexDailyPrice(models.Model):
+    """Official exchange index OHLC (NEPSE + sector sub-indices).
+
+    Imported from the NEPSE index-history endpoint; values are
+    published index points, never a derived constituent series.
+    """
+
+    slug = models.CharField(max_length=40, db_index=True)
+    exchange_index_id = models.IntegerField(null=True, blank=True)
+    date = models.DateField()
+    open = models.DecimalField(max_digits=12, decimal_places=2)
+    high = models.DecimalField(max_digits=12, decimal_places=2)
+    low = models.DecimalField(max_digits=12, decimal_places=2)
+    close = models.DecimalField(max_digits=12, decimal_places=2)
+    volume = models.BigIntegerField(default=0)
+    turnover = models.DecimalField(
+        max_digits=18, decimal_places=2, null=True, blank=True)
+    transactions = models.IntegerField(default=0)
+    change = models.DecimalField(
+        max_digits=12, decimal_places=2, null=True, blank=True)
+    per_change = models.DecimalField(
+        max_digits=8, decimal_places=2, null=True, blank=True)
+
+    class Meta:
+        ordering = ["slug", "-date"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["slug", "date"], name="unique_index_slug_date")
+        ]
+        indexes = [models.Index(fields=["slug", "-date"], name="idx_slug_date")]
+
+    def __str__(self):
+        return f"{self.slug} {self.date} close={self.close}"

@@ -1201,20 +1201,29 @@ def daily_candle_footprint(request):
     days_available = snapshot["days_available"]
     window = snapshot["window"]
     query = request.GET.get("q", "").strip().upper()
+    # Six filters only (Alex 2026-12-29): All Decisions, Strong Buy,
+    # Buy, Watch, Avoid, Strong Avoid. Counts match visible rows.
+    FILTERS = [("", "All Decisions"), ("Strong Buy Setup", "Strong Buy"),
+               ("Buy Setup", "Buy"), ("Watch", "Watch"),
+               ("Avoid", "Avoid"), ("Strong Avoid", "Strong Avoid")]
     decision = request.GET.get("decision", "").strip()
+    if decision not in dict(FILTERS):
+        decision = ""
     if query:
         rows = [r for r in rows
                 if query in r["symbol"] or query in r["name"].upper()]
+    counts = {value: 0 for value, _ in FILTERS}
+    for row in rows:
+        counts[""] += 1
+        if row["decision"] in counts:
+            counts[row["decision"]] += 1
+    total_rows = counts[decision]
     if decision:
         rows = [r for r in rows if r["decision"] == decision]
-    counts = {}
-    for row in rows:
-        counts[row["decision"]] = counts.get(row["decision"], 0) + 1
     return render(request, "market/daily_candle_footprint.html", {
-        "day": day, "rows": rows[:200], "total_rows": len(rows),
+        "day": day, "rows": rows, "total_rows": total_rows,
         "days_available": days_available, "window": window,
         "query": query, "decision": decision, "counts": counts,
         "accuracy": snapshot["accuracy"], "disclaimer": DISCLAIMER,
-        "decisions": ["Strong Buy Setup", "Buy Setup", "Watch",
-                      "Avoid", "Strong Avoid"],
+        "filters": [(value, label, counts[value]) for value, label in FILTERS],
     })
