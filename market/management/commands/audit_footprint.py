@@ -12,7 +12,7 @@ from datetime import date
 from django.core.management.base import BaseCommand, CommandError
 from django.db.models import Sum
 
-from market.charts import aggregate_footprint, chronological_trades
+from market.charts import aggregate_footprint, chronological_trades, classify_trades
 from market.models import Company
 
 
@@ -51,10 +51,24 @@ class Command(BaseCommand):
         poc = max(levels, key=lambda l: l["total_qty"]) if levels else None
         official = int(price.volume or 0) if price else None
         coverage = (contract_qty / official * 100) if official else None
+        # Independent recompute straight from classified contracts,
+        # not from the aggregated levels (old check compared
+        # buy-sell with itself and could never fail).
+        classified = classify_trades(
+            trades, day_open=price.open if price else None)
+        ind_buy = sum(q for _, q, side in classified if side == "buying")
+        ind_sell = sum(q for _, q, side in classified if side == "selling")
+        ind_levels = {}
+        for rate, q, _side in classified:
+            ind_levels[rate] = ind_levels.get(rate, 0) + q
         checks = {
             "buy+sell == rated contract qty":
                 buy + sell == contract_qty - null_rate_qty,
-            "delta == buy-sell": (buy - sell) == buy - sell,
+            "delta == independent contract recompute":
+                (buy - sell) == (ind_buy - ind_sell)
+                and buy == ind_buy and sell == ind_sell,
+            "POC == independent max level":
+                bool(poc) and ind_levels.get(poc["rate"]) == max(ind_levels.values()),
             "POC is max-qty level":
                 bool(poc) and poc["total_qty"] == max(
                     l["total_qty"] for l in levels),

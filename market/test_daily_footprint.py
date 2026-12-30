@@ -209,10 +209,12 @@ class MissingExactDateCandleTests(TestCase):
                          (self.day - timedelta(days=2)).isoformat())
         self.assertIsNotNone(row["close_vs_poc_pct"])
         self.assertIsNotNone(row["volume_ratio"])
-        self.assertIn(row["decision"], ("Buy Setup", "Strong Buy Setup"))
-        self.assertIsNotNone(row["entry"])
-        self.assertLess(row["stop"], row["entry"])
-        self.assertGreater(row["target"], row["entry"])
+        # Audit fix: stale candle must never create a Buy plan.
+        self.assertEqual(row["decision"], "Watch")
+        self.assertIsNone(row["entry"])
+        self.assertIsNone(row["stop"])
+        self.assertIsNone(row["target"])
+        self.assertTrue(row["stale_candle"])
         self.assertTrue(any("No candle stored on" in r
                             for r in row["reasons"]))
 
@@ -697,3 +699,50 @@ class BulkDivergenceTests(TestCase):
                             for r in combined["reasons"]))
         self.assertTrue(any("Prior 3-day cumulative delta" in r
                             for r in combined["reasons"]))
+
+
+class AuditFixTests(TestCase):
+    """ChatGPT audit 2026-12-30 fixes."""
+
+    def test_block_adjusted_multi_day_and_poc(self):
+        from .footprint_daily import analyze_stock, combine_multi_day, detect_block
+        candle = {"open": 495, "high": 510, "low": 493, "close": 505,
+                  "volume": 35158}
+        lv = [{"rate": 497.0, "buying_qty": 30000, "selling_qty": 0,
+               "trades": 3, "total_qty": 30000},
+              {"rate": 505.0, "buying_qty": 1000, "selling_qty": 4000,
+               "trades": 40, "total_qty": 5000}]
+        contracts = ([{"rate": 497, "qty": q, "buyer": 100, "seller": 62,
+                       "side": "buying"} for q in (10000, 10000, 10000)]
+                     + [{"rate": 505, "qty": 100, "buyer": 1, "seller": 2,
+                         "side": "selling"}] * 50)
+        block = detect_block(contracts)
+        row = analyze_stock(lv, candle, block=block, supertrend_trend=1)
+        # Adjusted delta far below raw +74%; POC no longer raw block level
+        # dominating at full 30,000.
+        self.assertLess(row["adj_delta"], row["delta"])
+        self.assertLess(row["_level_qty"][497.0], 30000)
+        combined = combine_multi_day([dict(row, score=80)] * 3)
+        self.assertLess(combined["cum_delta_pct"], 74)
+
+    def test_absorption_requires_zone_delta(self):
+        candle = {"open": 102, "high": 105, "low": 95, "close": 104,
+                  "volume": 20000}
+        lv = [{"rate": 96.0, "buying_qty": 1000, "selling_qty": 6000,
+               "trades": 20, "total_qty": 7000},
+              {"rate": 104.0, "buying_qty": 1500, "selling_qty": 500,
+               "trades": 10, "total_qty": 2000}]
+        row = analyze_stock(lv, candle)
+        self.assertIsNone(row["absorption"])
+
+    def test_simulate_trade_stop_target_demat(self):
+        from .footprint_daily import simulate_trade
+        fut = [(i, 100, 112, 99, 110) for i in range(6)]  # target early
+        sim = simulate_trade(100, 95, 110, fut)
+        self.assertTrue(sim["early_target_touch"])
+        self.assertEqual(sim["outcome"], "target")
+        self.assertGreaterEqual(sim["sessions"], 4)
+        fut2 = [(i, 100, 101, 94, 96) for i in range(6)]
+        self.assertEqual(simulate_trade(100, 95, 110, fut2)["outcome"], "stop")
+        self.assertIsNone(simulate_trade(100, 95, 110,
+                                         [(0, 115, 116, 114, 115)]))

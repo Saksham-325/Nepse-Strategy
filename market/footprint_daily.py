@@ -46,10 +46,17 @@ def _absorption(levels, candle):
     total = sum(l["total_qty"] for l in levels) or 1
     low_share = sum(l["total_qty"] for l in levels if l["rate"] <= low_zone) / total
     high_share = sum(l["total_qty"] for l in levels if l["rate"] >= high_zone) / total
+    # Audit fix: volume location alone is not absorption. Require
+    # tick-rule delta evidence inside the zone (buyers actually
+    # aggressive at lows / sellers aggressive at highs).
+    low_delta = sum(l["buying_qty"] - l["selling_qty"]
+                    for l in levels if l["rate"] <= low_zone)
+    high_delta = sum(l["buying_qty"] - l["selling_qty"]
+                     for l in levels if l["rate"] >= high_zone)
     close_pos = (candle["close"] - candle["low"]) / rng
-    if low_share >= 0.35 and close_pos >= 0.55:
+    if low_share >= 0.35 and close_pos >= 0.55 and low_delta > 0:
         return "Buying absorption at lows", low_share, high_share
-    if high_share >= 0.35 and close_pos <= 0.45:
+    if high_share >= 0.35 and close_pos <= 0.45 and high_delta < 0:
         return "Selling absorption at highs", low_share, high_share
     return None, low_share, high_share
 
@@ -198,9 +205,19 @@ def block_adjusted_delta_pct(delta, total_qty, block):
     adj_total = non_block + block_adj
     return (round(adj_delta / adj_total * 100, 2) if adj_total > 0 else 0.0), True
 
+
+def block_keep_factor(total_qty, block):
+    """Fraction of block qty kept after 40% cap (1.0 = no cap)."""
+    if not block or not total_qty or block["share_pct"] <= 40:
+        return 1.0
+    non_block = total_qty - block["qty"]
+    block_adj = (0.40 / 0.60) * non_block
+    return block_adj / block["qty"] if block["qty"] else 0.0
+
 def analyze_stock(levels, candle, volume_ratio=None, coverage_pct=None, resistance=None,
                   supertrend_trend=None, supertrend_value=None,
-                  supertrend_flip_days_ago=None, fibonacci=None, block=None):
+                  supertrend_flip_days_ago=None, fibonacci=None, block=None,
+                  candle_exact=True):
     """Score one stock's footprint + candle. Returns decision dict."""
     total_buying = sum(l["buying_qty"] for l in levels)
     total_selling = sum(l["selling_qty"] for l in levels)
@@ -219,6 +236,21 @@ def analyze_stock(levels, candle, volume_ratio=None, coverage_pct=None, resistan
     level_qty = {}
     for l in levels:
         level_qty[l["rate"]] = level_qty.get(l["rate"], 0) + l["total_qty"]
+    # Block-adjusted totals/levels (audit fix): these, not raw totals,
+    # feed multi-day cumulative delta, buying-days and POC aggregation,
+    # so a broker-to-broker block cannot inflate them.
+    _keep = block_keep_factor(total_qty, block)
+    _excess = block["qty"] * (1 - _keep) if block else 0
+    adj_total_qty = total_qty - _excess
+    adj_delta_qty = delta - (block["block_delta"] * (1 - _keep) if block else 0)
+    adj_buying = (adj_total_qty + adj_delta_qty) / 2
+    adj_selling = adj_total_qty - adj_buying
+    level_qty_adj = dict(level_qty)
+    if block and _excess:
+        level_qty_adj[block["rate"]] = max(
+            0, level_qty_adj.get(block["rate"], 0) - _excess)
+    if level_qty_adj:
+        poc = max(level_qty_adj, key=level_qty_adj.get)
 
     score = 50.0
     reasons = []
@@ -308,13 +340,17 @@ def analyze_stock(levels, candle, volume_ratio=None, coverage_pct=None, resistan
 
     absorption, low_share, high_share = _absorption(levels, candle)
     if absorption == "Buying absorption at lows":
-        score += 10
+        score += 5  # reduced: tick-rule evidence is approximate
         reasons.append(
-            f"Buying absorption: {low_share * 100:.0f}% volume at lows, close recovered")
+            f"Value-area rejection (buying absorption evidence): "
+            f"{low_share * 100:.0f}% volume at lows with positive "
+            "zone delta, close recovered")
     elif absorption == "Selling absorption at highs":
-        score -= 10
+        score -= 5
         reasons.append(
-            f"Selling absorption: {high_share * 100:.0f}% volume at highs, close rejected")
+            f"Value-area rejection (selling absorption evidence): "
+            f"{high_share * 100:.0f}% volume at highs with negative "
+            "zone delta, close rejected")
 
     if volume_ratio:
         if volume_ratio >= 1.5 and delta_pct > 0:
@@ -371,6 +407,9 @@ def analyze_stock(levels, candle, volume_ratio=None, coverage_pct=None, resistan
         reasons.append(f"Contract coverage {coverage_pct:.2f}% of official volume — incomplete data, decision capped at Watch")
     if not liquid:
         reasons.append(f"Low liquidity ({trades} trades) — decision capped at Watch")
+    if not candle_exact:
+        reasons.append("Stale/missing exact-day candle — price may be "
+                       "old, decision capped at Watch, no entry/stop/target")
 
     # DISTRIBUTION GATE (lesson 2026-12-29: PRVU/HBL/LSL Strong Buy,
     # next day -2.89%/-1.16%/-3.18%): buying delta on a volume spike
@@ -429,7 +468,8 @@ def analyze_stock(levels, candle, volume_ratio=None, coverage_pct=None, resistan
         decision = "Avoid"
     else:
         decision = "Strong Avoid"
-    if (not liquid or not coverage_ok or distribution_risk or operator_risk) and decision in ("Strong Buy Setup", "Buy Setup"):
+    if (not liquid or not coverage_ok or distribution_risk or operator_risk
+            or not candle_exact) and decision in ("Strong Buy Setup", "Buy Setup"):
         decision = "Watch"
     if divergence == "trapped_buyers" and decision in ("Strong Buy Setup", "Buy Setup"):
         decision = "Watch"
@@ -494,8 +534,11 @@ def analyze_stock(levels, candle, volume_ratio=None, coverage_pct=None, resistan
         "vwap": round(vwap, 2) if vwap else None,
         "close_vs_vwap_pct": round((close - vwap) / vwap * 100, 2)
         if vwap and close else None,
-        "poc_qty": poc_level["total_qty"] if poc_level else None,
-        "_level_qty": level_qty,
+        "poc_qty": level_qty_adj.get(poc) if poc else None,
+        "adj_total_buying": adj_buying, "adj_total_selling": adj_selling,
+        "adj_total_qty": adj_total_qty, "adj_delta": adj_delta_qty,
+        "stale_candle": not candle_exact,
+        "_level_qty": level_qty_adj, "_level_qty_raw": level_qty,
         "supertrend_trend": supertrend_trend,
         "supertrend_value": round(supertrend_value, 2) if supertrend_value else None,
         "supertrend_flip_days_ago": supertrend_flip_days_ago,
@@ -677,11 +720,13 @@ def analyze_day(day):
                             supertrend_trend=st_trend,
                             supertrend_value=st_value,
                             supertrend_flip_days_ago=st_flip,
-                            fibonacci=fib_by_company.get(company_id))
+                            fibonacci=fib_by_company.get(company_id),
+                            candle_exact=bool(price and price.date == day))
         if price and price.date != day:
             row["reasons"].append(
-                f"No candle stored on {day.isoformat()} — close/entry "
-                f"from latest stored candle {price.date.isoformat()}")
+                f"No candle stored on {day.isoformat()} — stale candle "
+                f"{price.date.isoformat()} shown for reference only, "
+                "capped at Watch, no entry/stop/target")
         elif not price:
             row["reasons"].append(
                 "No stored candle price on or before the contract day — "
@@ -694,21 +739,60 @@ def analyze_day(day):
     return results
 
 
-def backtest_footprint(max_days=30):
-    """Win rate of Buy signals on past contract days.
+TRADE_COST_PCT = 0.6  # approx round-trip broker/DP/SEBON charges
+DEMAT_SESSIONS = 3    # bought shares reach demat after ~3 sessions
 
-    For each past day with contract data, Buy Setup / Strong Buy Setup
-    signals are checked against next-day and 5-day close returns.
-    Returns honest counts; callers must not quote a win rate when
-    signals are too few.
+
+def simulate_trade(entry, stop, target, future_ohlc, max_sessions=10):
+    """Simulate one signal trade on future OHLC [(date,o,h,l,c),...].
+
+    Entry fills at next session open. Stop/target checked per session;
+    if both hit same session, stop is assumed first (conservative).
+    Exits before demat settlement (first DEMAT_SESSIONS sessions) are
+    NOT realizable, so stop/target only count from session
+    DEMAT_SESSIONS+1 onward; earlier target touches are reported.
+    Returns dict or None when entry cannot fill (open beyond target).
+    """
+    if not future_ohlc or not entry or not stop or not target:
+        return None
+    fill = future_ohlc[0][1]  # next session open
+    if fill >= target or fill <= stop:
+        return None
+    early_target = False
+    for i, (d, o, h, l, c) in enumerate(future_ohlc[:max_sessions]):
+        if i < DEMAT_SESSIONS:
+            if h >= target:
+                early_target = True
+            continue
+        if l <= stop:
+            return {"exit": stop, "outcome": "stop", "sessions": i + 1,
+                    "return_pct": (stop - fill) / fill * 100 - TRADE_COST_PCT,
+                    "early_target_touch": early_target}
+        if h >= target:
+            return {"exit": target, "outcome": "target", "sessions": i + 1,
+                    "return_pct": (target - fill) / fill * 100 - TRADE_COST_PCT,
+                    "early_target_touch": early_target}
+    last = future_ohlc[min(max_sessions, len(future_ohlc)) - 1][4]
+    return {"exit": last, "outcome": "timeout",
+            "sessions": min(max_sessions, len(future_ohlc)),
+            "return_pct": (last - fill) / fill * 100 - TRADE_COST_PCT,
+            "early_target_touch": early_target}
+
+
+def backtest_footprint(max_days=30):
+    """Exact-rule backtest with trade simulation (audit fix).
+
+    Signals use the live combined 15-day rule. Each Buy signal is
+    simulated: entry next session open, stop/target from the signal,
+    costs deducted, demat delay honoured. Next-day/5-day close
+    returns kept for reference. Sample counts are reported for every
+    statistic; callers must gate on usable samples, not signals.
     """
     dates = contract_dates(limit=max_days + 1)
-    signal_days = dates[1:]  # exclude latest: no future candle yet
+    signal_days = dates[1:]
     signals, reversal_signals = [], []
     cache = {day: analyze_day(day) for day in dates}
     for day in signal_days:
-        # Exact live rule: combine up to 15 days ending on `day`
-        # (10 main 95% + prior 5 confirmation 5%), not one-day rows.
         hist_days = sorted(d for d in dates if d <= day)[-15:]
         per_symbol = {}
         for d in hist_days:
@@ -723,31 +807,30 @@ def backtest_footprint(max_days=30):
                 signals.append((day, combined))
             if combined.get("reversal_candidate") and combined.get("close"):
                 reversal_signals.append((day, combined))
+    empty = {"contract_days": len(dates), "signals": len(signals),
+             "next_day_samples": 0, "five_day_samples": 0,
+             "next_day_win_rate": None, "five_day_win_rate": None,
+             "avg_next_day_pct": None, "avg_five_day_pct": None,
+             "trade_samples": 0, "trade_win_rate": None,
+             "avg_trade_pct": None, "target_hits": 0, "stop_hits": 0,
+             "timeouts": 0, "no_fill": 0,
+             "reversal_signals": len(reversal_signals),
+             "reversal_next_day_samples": 0,
+             "reversal_next_day_win_rate": None,
+             "reversal_avg_next_day_pct": None}
     if not signals and not reversal_signals:
-        return {"contract_days": len(dates), "signals": 0,
-                "next_day_win_rate": None, "five_day_win_rate": None,
-                "avg_next_day_pct": None, "avg_five_day_pct": None,
-                "reversal_signals": 0, "reversal_next_day_win_rate": None,
-                "reversal_avg_next_day_pct": None}
-
+        return empty
     symbols = {row["symbol"] for _, row in signals + reversal_signals}
     future = {}
     price_rows = (
         DailyPrice.objects.filter(company__symbol__in=symbols,
                                   date__gt=min(d for d, _ in signals + reversal_signals))
         .order_by("company__symbol", "date")
-        .values_list("company__symbol", "date", "close")
+        .values_list("company__symbol", "date", "open", "high", "low", "close")
     )
-    for symbol, date, close in price_rows.iterator(chunk_size=5000):
-        future.setdefault(symbol, []).append((date, float(close)))
-
-    next_returns, five_returns = [], []
-    for day, row in signals:
-        ahead = [c for d, c in future.get(row["symbol"], []) if d > day]
-        if ahead:
-            next_returns.append((ahead[0] - row["close"]) / row["close"] * 100)
-        if len(ahead) >= 5:
-            five_returns.append((ahead[4] - row["close"]) / row["close"] * 100)
+    for symbol, date, o, h, l, c in price_rows.iterator(chunk_size=5000):
+        future.setdefault(symbol, []).append(
+            (date, float(o), float(h), float(l), float(c)))
 
     def stats(returns):
         if not returns:
@@ -756,13 +839,27 @@ def backtest_footprint(max_days=30):
         return round(wins / len(returns) * 100, 1), round(
             sum(returns) / len(returns), 2)
 
-    next_win, next_avg = stats(next_returns)
-    five_win, five_avg = stats(five_returns)
+    next_returns, five_returns, trades, no_fill = [], [], [], 0
+    for day, row in signals:
+        ahead = [x for x in future.get(row["symbol"], []) if x[0] > day]
+        if ahead:
+            next_returns.append((ahead[0][4] - row["close"]) / row["close"] * 100)
+        if len(ahead) >= 5:
+            five_returns.append((ahead[4][4] - row["close"]) / row["close"] * 100)
+        sim = simulate_trade(row.get("entry"), row.get("stop"),
+                             row.get("target"), ahead)
+        if sim:
+            trades.append(sim)
+        elif ahead:
+            no_fill += 1
     rev_returns = []
     for day, row in reversal_signals:
-        ahead = [c for d, c in future.get(row["symbol"], []) if d > day]
+        ahead = [x for x in future.get(row["symbol"], []) if x[0] > day]
         if ahead:
-            rev_returns.append((ahead[0] - row["close"]) / row["close"] * 100)
+            rev_returns.append((ahead[0][4] - row["close"]) / row["close"] * 100)
+    next_win, next_avg = stats(next_returns)
+    five_win, five_avg = stats(five_returns)
+    trade_win, trade_avg = stats([t["return_pct"] for t in trades])
     rev_win, rev_avg = stats(rev_returns)
     return {
         "contract_days": len(dates), "signals": len(signals),
@@ -770,6 +867,12 @@ def backtest_footprint(max_days=30):
         "five_day_samples": len(five_returns),
         "next_day_win_rate": next_win, "five_day_win_rate": five_win,
         "avg_next_day_pct": next_avg, "avg_five_day_pct": five_avg,
+        "trade_samples": len(trades), "trade_win_rate": trade_win,
+        "avg_trade_pct": trade_avg,
+        "target_hits": sum(1 for t in trades if t["outcome"] == "target"),
+        "stop_hits": sum(1 for t in trades if t["outcome"] == "stop"),
+        "timeouts": sum(1 for t in trades if t["outcome"] == "timeout"),
+        "no_fill": no_fill,
         "reversal_signals": len(reversal_signals),
         "reversal_next_day_samples": len(rev_returns),
         "reversal_next_day_win_rate": rev_win,
@@ -778,27 +881,32 @@ def backtest_footprint(max_days=30):
 
 
 def accuracy_summary():
-    """Honest accuracy text for the page; never invents a win rate."""
+    """Honest accuracy text; gates on usable samples, never None%."""
     days = FloorsheetContract.objects.values("date").distinct().count()
     if days < BACKTEST_MIN_DAYS:
         return {"contract_days": days, "note": ACCURACY_NOTE, "backtest": None}
     result = backtest_footprint()
-    if result["signals"] < BACKTEST_MIN_SIGNALS:
+    usable = min(result.get("next_day_samples", 0),
+                 result.get("trade_samples", 0))
+    if usable < BACKTEST_MIN_SIGNALS:
         return {"contract_days": days, "note": ACCURACY_NOTE, "backtest": result}
     note = (
-        f"Backtest on {result['signals']} past Buy signals: "
-        f"next-day win rate {result['next_day_win_rate']}% "
-        f"(avg {result['avg_next_day_pct']}%), "
-        f"5-day win rate {result['five_day_win_rate']}% "
-        f"(avg {result['avg_five_day_pct']}%). Past results do not "
-        f"guarantee future returns."
+        f"Backtest on {result['trade_samples']} simulated Buy trades "
+        f"(entry next open, stop/target, ~{TRADE_COST_PCT}% costs, "
+        f"{DEMAT_SESSIONS}-session demat delay): win rate "
+        f"{result['trade_win_rate']}% (avg {result['avg_trade_pct']}%), "
+        f"target hits {result['target_hits']}, stop hits "
+        f"{result['stop_hits']}. Next-day close win rate "
+        f"{result['next_day_win_rate']}% on "
+        f"{result['next_day_samples']} samples. Past results do not "
+        "guarantee future returns."
     )
     if result.get("reversal_next_day_samples", 0) >= 10:
         note += (f" Reversal Watch: {result['reversal_signals']} signals, "
                  f"next-day win rate {result['reversal_next_day_win_rate']}% "
                  f"(avg {result['reversal_avg_next_day_pct']}%).")
     else:
-        note += " Reversal Watch backtest pending (too few signals)."
+        note += " Reversal Watch backtest pending (too few samples)."
     return {"contract_days": days, "note": note, "backtest": result}
 
 
@@ -883,12 +991,12 @@ def _decision_for(score, liquid=True):
 
 def _window_stats(rows):
     """Multi-day footprint stats for a slice of per-day rows."""
-    total_buying = sum(r["total_buying"] for r in rows)
-    total_selling = sum(r["total_selling"] for r in rows)
+    total_buying = sum(r.get("adj_total_buying", r["total_buying"]) for r in rows)
+    total_selling = sum(r.get("adj_total_selling", r["total_selling"]) for r in rows)
     total_qty = total_buying + total_selling
     cum_delta = total_buying - total_selling
     cum_pct = round(cum_delta / total_qty * 100, 2) if total_qty else 0.0
-    positive = sum(1 for r in rows if r["delta"] > 0)
+    positive = sum(1 for r in rows if r.get("adj_delta", r["delta"]) > 0)
     buy_abs = sum(1 for r in rows if r.get("absorption") == "Buying absorption at lows")
     sell_abs = sum(1 for r in rows if r.get("absorption") == "Selling absorption at highs")
     pocs = [r["poc"] for r in rows if r.get("poc")]
@@ -897,8 +1005,8 @@ def _window_stats(rows):
     half = max(1, len(rows) // 2)
     older, recent = rows[:-half], rows[-half:]
     def _avg(rs):
-        qty = sum(r["total_qty"] for r in rs)
-        return (sum(r["delta"] for r in rs) / qty * 100) if qty else 0.0
+        qty = sum(r.get("adj_total_qty", r["total_qty"]) for r in rs)
+        return (sum(r.get("adj_delta", r["delta"]) for r in rs) / qty * 100) if qty else 0.0
     delta_trend = round(_avg(recent) - _avg(older), 1) if older else 0.0
     # Trend score: cumulative delta is the main multi-day signal.
     trend = 50.0
@@ -910,7 +1018,7 @@ def _window_stats(rows):
         # below a contradicting stock only for POC -12%). Rising
         # POC still helps up to +8.
         trend += max(-4, min(8, poc_mig * 2))
-    trend += min(8, buy_abs * 4) - min(8, sell_abs * 4)
+    trend += min(4, buy_abs * 2) - min(4, sell_abs * 2)  # reduced weight
     if len(rows) >= 3:
         trend += (positive / len(rows) - 0.5) * 16
     trend = max(0, min(100, trend))
@@ -1018,7 +1126,7 @@ def combine_multi_day(day_rows):
 
     liquid = not any("Low liquidity" in r for r in latest["reasons"])
     decision = _decision_for(combined, liquid)
-    latest.pop("_level_qty", None)
+    latest.pop("_level_qty", None); latest.pop("_level_qty_raw", None)
     latest.update({
         "score": combined, "decision": decision, "reasons": reasons,
         "latest_day_score": day_rows[-1]["score"],
@@ -1092,6 +1200,9 @@ def combine_multi_day(day_rows):
     if any("incomplete data" in r or "Low liquidity" in r for r in latest["reasons"]) \
             and latest["decision"] in ("Strong Buy Setup", "Buy Setup"):
         _cap_watch()
+    if day_rows[-1].get("stale_candle") \
+            and latest["decision"] in ("Strong Buy Setup", "Buy Setup"):
+        _cap_watch()  # stale price must never create a Buy plan
     if latest["decision"] == "Strong Buy Setup" \
             and latest.get("supertrend_trend") != 1:
         latest["decision"] = "Buy Setup"
@@ -1145,7 +1256,7 @@ def analyze_multi_day(window=MULTI_DAY_WINDOW):
     return rows, len(dates), window
 
 
-SNAPSHOT_KEY = "daily-footprint-v9"
+SNAPSHOT_KEY = "daily-footprint-v10"
 
 
 def _snapshot_fingerprint():
