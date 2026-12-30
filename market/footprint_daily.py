@@ -15,7 +15,7 @@ from datetime import timedelta
 
 from django.db.models import Max
 
-from .charts import aggregate_footprint
+from .charts import aggregate_footprint, classify_trades
 from .indicators import supertrend
 from .models import Company, DailyPrice, FloorsheetContract, PrecomputedSnapshot
 from .scanner import is_ordinary_share
@@ -133,9 +133,74 @@ def fibonacci_retracement(candles, close=None, lookback=180):
     }
 
 
+
+def pressure_label(delta_pct):
+    """Honest pressure wording (Alex 2026-12-30: SHINE latest delta
+    -3.8% was labelled 'Strong selling pressure' -- wrong).
+    |delta| <10 mild, 10-30 moderate, >30 strong."""
+    a = abs(delta_pct)
+    strength = "Strong" if a > 30 else "Moderate" if a >= 10 else "Mild"
+    side = "buying" if delta_pct > 0 else "selling" if delta_pct < 0 else "balanced"
+    return f"{strength} {side} pressure" if side != "balanced" else "Balanced flow"
+
+
+def detect_block(contracts):
+    """Bulk/block cluster from one day's contracts.
+
+    contracts: chronological dicts {rate, qty, buyer, seller, side}
+    (side = tick-rule 'buying'/'selling'). A block = same price +
+    same buyer broker + same seller broker cluster (UMHL 2026-12-29:
+    30,000 kitta at 497, broker 62 -> 100, of 35,158 day volume =
+    85%). Relative share of day volume only -- no fixed kitta
+    threshold (2,000 is normal for a big bank, a block for a small
+    hydro). Round quantities and tight contract sequence are
+    supporting signs, reported but not required.
+    Returns None or dict with share_pct, qty, rate, buyer, seller,
+    block_delta (signed), round_qty, contracts count.
+    """
+    total = sum(c["qty"] for c in contracts)
+    if not total:
+        return None
+    clusters = {}
+    for c in contracts:
+        key = (float(c["rate"]), c.get("buyer"), c.get("seller"))
+        cl = clusters.setdefault(key, {"qty": 0, "delta": 0, "n": 0,
+                                       "round_qty": True})
+        cl["qty"] += c["qty"]; cl["n"] += 1
+        cl["delta"] += c["qty"] if c.get("side") == "buying" else -c["qty"]
+        if c["qty"] % 500 != 0:
+            cl["round_qty"] = False
+    (rate, buyer, seller), cl = max(clusters.items(), key=lambda kv: kv[1]["qty"])
+    share = cl["qty"] / total * 100
+    if share < 25:  # below this it is ordinary flow, not a block
+        return None
+    return {"share_pct": round(share, 1), "qty": cl["qty"], "rate": rate,
+            "buyer": buyer, "seller": seller, "block_delta": cl["delta"],
+            "contracts": cl["n"], "round_qty": cl["round_qty"],
+            "day_qty": total}
+
+
+def block_adjusted_delta_pct(delta, total_qty, block):
+    """Delta % with block contribution capped at 40% of day volume.
+
+    Excess block quantity (above 40% share) is removed from both
+    delta and total, so one broker-to-broker transfer cannot create
+    a fake +85% buying day. Returns (adjusted_pct, capped_bool).
+    """
+    if not block or not total_qty or block["share_pct"] <= 40:
+        return (round(delta / total_qty * 100, 2) if total_qty else 0.0), False
+    # Cap block at 40% of the ADJUSTED total:
+    # block_adj = 0.40/0.60 * non-block qty.
+    non_block = total_qty - block["qty"]
+    block_adj = (0.40 / 0.60) * non_block
+    keep = block_adj / block["qty"] if block["qty"] else 0
+    adj_delta = delta - block["block_delta"] * (1 - keep)
+    adj_total = non_block + block_adj
+    return (round(adj_delta / adj_total * 100, 2) if adj_total > 0 else 0.0), True
+
 def analyze_stock(levels, candle, volume_ratio=None, coverage_pct=None, resistance=None,
                   supertrend_trend=None, supertrend_value=None,
-                  supertrend_flip_days_ago=None, fibonacci=None):
+                  supertrend_flip_days_ago=None, fibonacci=None, block=None):
     """Score one stock's footprint + candle. Returns decision dict."""
     total_buying = sum(l["buying_qty"] for l in levels)
     total_selling = sum(l["selling_qty"] for l in levels)
@@ -148,22 +213,35 @@ def analyze_stock(levels, candle, volume_ratio=None, coverage_pct=None, resistan
     sell_pct = round(total_selling / total_qty * 100, 2) if total_qty else 50.0
     poc_level = max(levels, key=lambda l: l["total_qty"]) if levels else None
     poc = poc_level["rate"] if poc_level else None
+    # VWAP + where the volume really traded (operator/painting check).
+    vwap = (sum(l["rate"] * l["total_qty"] for l in levels) / total_qty
+            if total_qty else None)
+    level_qty = {}
+    for l in levels:
+        level_qty[l["rate"]] = level_qty.get(l["rate"], 0) + l["total_qty"]
 
     score = 50.0
     reasons = []
 
-    # Delta pressure: main signal, +-25.
-    score += max(-25, min(25, delta_pct_exact * 0.8))
-    if delta_pct >= 15:
-        reasons.append(f"Strong buying pressure: delta +{delta_pct}% of volume")
-    elif delta_pct >= 5:
-        reasons.append(f"Buying pressure: delta +{delta_pct}% of volume")
-    elif delta_pct <= -15:
-        reasons.append(f"Strong selling pressure: delta {delta_pct}% of volume")
-    elif delta_pct <= -5:
-        reasons.append(f"Selling pressure: delta {delta_pct}% of volume")
-    else:
-        reasons.append(f"Balanced flow: delta {delta_pct}% of volume")
+    # Block-adjusted delta: a >40%-of-volume broker-to-broker block
+    # must not dominate the score (UMHL 30,000/35,158 at 497).
+    adj_delta_pct, block_capped = block_adjusted_delta_pct(
+        delta, total_qty, block)
+    # Delta pressure: main signal, +-25, on block-adjusted delta.
+    score += max(-25, min(25, adj_delta_pct * 0.8))
+    reasons.append(
+        f"{pressure_label(adj_delta_pct)}: Latest-day delta "
+        f"{delta_pct:+.2f}% of volume"
+        + (f" (block-adjusted {adj_delta_pct:+.2f}%)" if block_capped else ""))
+    if block:
+        reasons.append(
+            f"Block cluster: {block['qty']:,} kitta "
+            f"({block['share_pct']:.1f}% of day volume) at "
+            f"{block['rate']:,.1f}, broker {block['seller']} -> "
+            f"{block['buyer']} in {block['contracts']} contract(s)"
+            + (", round quantities" if block.get("round_qty") else "")
+            + (" — contribution capped at 40% in delta score"
+               if block_capped else ""))
 
     close = candle["close"] if candle else None
     if candle and candle["open"]:
@@ -182,6 +260,43 @@ def analyze_stock(levels, candle, volume_ratio=None, coverage_pct=None, resistan
             elif close_pos <= 0.25:
                 score -= 5
                 reasons.append("Closed near day low")
+
+    # DELTA-PRICE DIVERGENCE (Alex 2026-12-30, STC Dec 18: buying
+    # 671, selling 52, delta +619, yet red candle close at low
+    # 5,735 -- buyers trapped, tiny selling moved price because no
+    # bids below). Positive delta that cannot lift price is failed
+    # buying; negative delta with green close near high is selling
+    # absorption (bullish).
+    divergence = None
+    contradiction = False
+    if candle and candle["high"] > candle["low"]:
+        _rng = candle["high"] - candle["low"]
+        _cpos = (candle["close"] - candle["low"]) / _rng
+        _red = candle["close"] < candle["open"]
+        _green = candle["close"] > candle["open"]
+        if adj_delta_pct >= 10 and _red and _cpos <= 0.25:
+            divergence = "trapped_buyers"
+            score -= 12
+            reasons.append(
+                f"Delta-price divergence: Latest-day delta "
+                f"{adj_delta_pct:+.1f}% but red candle closed near low "
+                "— trapped buyers / failed buying, capped at Watch")
+        elif adj_delta_pct <= -10 and _green and _cpos >= 0.75:
+            divergence = "selling_absorption"
+            score += 8
+            reasons.append(
+                f"Delta-price divergence: Latest-day delta "
+                f"{adj_delta_pct:+.1f}% but green candle closed near "
+                "high — selling absorbed by buyers (+8 score)")
+        # LATEST-DAY CONTRADICTION GATE (SHINE 2026-12-30: Strong Buy
+        # while latest delta -3.8% and close near low). Multi-day
+        # buying cannot make a Strong Buy on a day sellers just won.
+        if delta_pct < 0 and _cpos <= 0.25:
+            contradiction = True
+            reasons.append(
+                f"Latest-day contradiction: Latest-day delta "
+                f"{delta_pct:+.2f}% and close near day low — "
+                "Strong Buy not allowed today, capped at Buy/Watch")
 
     if poc and close:
         vs_poc = (close - poc) / poc * 100
@@ -274,6 +389,36 @@ def analyze_stock(levels, candle, volume_ratio=None, coverage_pct=None, resistan
                 f"Distribution risk: volume {volume_ratio:.1f}x spike at "
                 f"resistance {resistance:,.1f} with price rejection — "
                 "buying delta here can be selling into strength, capped at Watch")
+    # OPERATOR / LOW-LIQUIDITY GATE (Alex 2026-12-30: ANLB close
+    # 4,998 painted at 2:59 PM on 1,684 kitta/65 trades, VWAP 4,540;
+    # BJHL close 485 on 1,494 kitta/55 trades, main volume 475-476).
+    # Thin trading + close far above where volume actually traded
+    # (VWAP/POC) + most volume far below close = closing paint /
+    # player move, not genuine accumulation. Cap at Watch. Genuine
+    # liquid stocks (SNORL 22,892 kitta, 183 trades, close near VWAP)
+    # are not touched.
+    operator_risk = False
+    close_pre = candle["close"] if candle else None
+    if close_pre and vwap and poc and total_qty:
+        close_vs_vwap = (close_pre - vwap) / vwap * 100
+        close_vs_poc_pre = (close_pre - poc) / poc * 100
+        below_share = (sum(q for r, q in level_qty.items()
+                           if r <= close_pre * 0.985) / total_qty)
+        thin = ((trades < 100 and total_qty < 5000)
+                or (volume_ratio is not None and volume_ratio < 0.6
+                    and total_qty < 10000))
+        painting = (close_vs_vwap >= 1.2 and close_vs_poc_pre >= 1.5
+                    and below_share >= 0.60)
+        extreme_paint = close_vs_vwap >= 5 and trades < 150 and total_qty < 10000
+        if (thin and painting) or extreme_paint:
+            operator_risk = True
+            reasons.append(
+                f"Operator/low-liquidity risk: only {total_qty:,} kitta "
+                f"in {trades} trades, close {close_vs_vwap:.1f}% above "
+                f"VWAP {vwap:,.1f} and {close_vs_poc_pre:.1f}% above "
+                f"POC {poc:,.1f}, {below_share * 100:.0f}% of volume "
+                "traded far below close — closing paint/player move "
+                "possible, capped at Watch, do not chase")
     if score >= 75:
         decision = "Strong Buy Setup"
     elif score >= 62:
@@ -284,8 +429,21 @@ def analyze_stock(levels, candle, volume_ratio=None, coverage_pct=None, resistan
         decision = "Avoid"
     else:
         decision = "Strong Avoid"
-    if (not liquid or not coverage_ok or distribution_risk) and decision in ("Strong Buy Setup", "Buy Setup"):
+    if (not liquid or not coverage_ok or distribution_risk or operator_risk) and decision in ("Strong Buy Setup", "Buy Setup"):
         decision = "Watch"
+    if divergence == "trapped_buyers" and decision in ("Strong Buy Setup", "Buy Setup"):
+        decision = "Watch"
+    # Block transfer >70% of day volume: not genuine public buying.
+    block_transfer = bool(block and block["share_pct"] > 70 and block.get("round_qty"))
+    if block_transfer and decision in ("Strong Buy Setup", "Buy Setup"):
+        decision = "Watch"
+        reasons.append(
+            f"Block Transfer: {block['share_pct']:.1f}% of day volume "
+            "was one broker-to-broker cluster — capped at Watch "
+            "(multi-day genuine buying can lift to Buy, never Strong "
+            "Buy on block day)")
+    if contradiction and decision == "Strong Buy Setup":
+        decision = "Buy Setup"
     # SUPERTREND GATE (Alex 2026-12-29): Strong Buy Setup requires
     # SuperTrend 10:2 green/positive. Footprint buying against a red
     # trend is not a Strong Buy -- demoted to Buy Setup (plan kept,
@@ -329,6 +487,15 @@ def analyze_stock(levels, candle, volume_ratio=None, coverage_pct=None, resistan
         "close_vs_poc_pct": round((close - poc) / poc * 100, 2)
         if poc and close else None,
         "absorption": absorption, "distribution_risk": distribution_risk,
+        "divergence": divergence, "latest_contradiction": contradiction,
+        "block": block, "block_transfer": block_transfer,
+        "adj_delta_pct": adj_delta_pct,
+        "operator_risk": operator_risk,
+        "vwap": round(vwap, 2) if vwap else None,
+        "close_vs_vwap_pct": round((close - vwap) / vwap * 100, 2)
+        if vwap and close else None,
+        "poc_qty": poc_level["total_qty"] if poc_level else None,
+        "_level_qty": level_qty,
         "supertrend_trend": supertrend_trend,
         "supertrend_value": round(supertrend_value, 2) if supertrend_value else None,
         "supertrend_flip_days_ago": supertrend_flip_days_ago,
@@ -375,20 +542,31 @@ def analyze_day(day):
     rows = (
         FloorsheetContract.objects.filter(
             date=day, rate__isnull=False, company_id__in=companies)
-        .values_list("company_id", "rate", "quantity", "contract_id", "id")
+        .values_list("company_id", "rate", "quantity", "contract_id", "id",
+                     "buyer_broker_id", "seller_broker_id")
     )
     raw = {}
-    for company_id, rate, quantity, contract_id, row_id in rows.iterator(chunk_size=5000):
-        raw.setdefault(company_id, []).append((contract_id, row_id, rate, quantity))
+    for company_id, rate, quantity, contract_id, row_id, bb, sb in rows.iterator(chunk_size=5000):
+        raw.setdefault(company_id, []).append(
+            (contract_id, row_id, rate, quantity, bb, sb))
     for company_id, items in raw.items():
         # Floorsheet API returns contractId DESC, so DB id order is
         # reverse-chronological. Tick rule MUST run oldest-first:
         # sort by numeric contract_id ascending when available.
         def _key(item):
+            # Real floorsheet contractId is numeric and ascending =
+            # chronological. Extract the numeric part so prefixed ids
+            # (e.g. synthetic "C12") also order chronologically instead
+            # of falling into the reverse-id branch, which inverted
+            # tick-rule delta on rising-price test data (-95% selling
+            # on genuine buying). Blank ids keep reverse-id: API
+            # import stores newest first.
             cid = str(item[0] or "").strip()
-            return (0, int(cid), item[1]) if cid.isdigit() else (1, 0, -item[1])
+            digits = "".join(ch for ch in cid if ch.isdigit())
+            return (0, int(digits), item[1]) if digits else (1, 0, -item[1])
         items.sort(key=_key)
-        trades_by_company[company_id] = [(r, q) for _, _, r, q in items]
+        trades_by_company[company_id] = [(r, q) for _, _, r, q, _, _ in items]
+        raw[company_id] = items
     if not trades_by_company:
         return []
 
@@ -486,7 +664,15 @@ def analyze_day(day):
             coverage = sum(q for _, q in trades) / candle["volume"] * 100
         resistance = max(recent_highs.get(company_id, [])[-60:]) if recent_highs.get(company_id) else None
         st_trend, st_value, st_flip = st_by_company.get(company_id, (None, None, None))
+        _classified = classify_trades(
+            trades, day_open=price.open if price else None)
+        _contracts = [
+            {"rate": float(rate), "qty": int(qty), "buyer": bb,
+             "seller": sb, "side": side}
+            for (_, _, rate, qty, bb, sb), (_, _, side)
+            in zip(raw[company_id], _classified)]
         row = analyze_stock(levels, candle, volume_ratio, coverage_pct=coverage,
+                            block=detect_block(_contracts),
                             resistance=resistance,
                             supertrend_trend=st_trend,
                             supertrend_value=st_value,
@@ -521,11 +707,9 @@ def backtest_footprint(max_days=30):
     signals, reversal_signals = [], []
     cache = {day: analyze_day(day) for day in dates}
     for day in signal_days:
-        for row in cache[day]:
-            if row["decision"] in ("Buy Setup", "Strong Buy Setup") and row["close"]:
-                signals.append((day, row))
-        # Reversal: combine up to 10 days ending on `day`.
-        hist_days = sorted(d for d in dates if d <= day)[-10:]
+        # Exact live rule: combine up to 15 days ending on `day`
+        # (10 main 95% + prior 5 confirmation 5%), not one-day rows.
+        hist_days = sorted(d for d in dates if d <= day)[-15:]
         per_symbol = {}
         for d in hist_days:
             for row in cache[d]:
@@ -535,6 +719,8 @@ def backtest_footprint(max_days=30):
             if symbol not in latest_symbols or len(rows_hist) < 3:
                 continue
             combined = combine_multi_day(rows_hist)
+            if combined["decision"] in ("Buy Setup", "Strong Buy Setup") and combined.get("close"):
+                signals.append((day, combined))
             if combined.get("reversal_candidate") and combined.get("close"):
                 reversal_signals.append((day, combined))
     if not signals and not reversal_signals:
@@ -673,7 +859,10 @@ def detect_selling_exhaustion(day_rows, cum_delta_pct, delta_trend,
     return min(100, score), reasons
 
 
-MULTI_DAY_WINDOW = 10
+MULTI_DAY_WINDOW = 15
+MAIN_DAYS = 10
+MAIN_WEIGHT = 0.95
+PRIOR_WEIGHT = 0.05
 
 
 def _decision_for(score, liquid=True):
@@ -692,57 +881,107 @@ def _decision_for(score, liquid=True):
     return decision
 
 
-def combine_multi_day(day_rows):
-    """Combine per-day analyze_stock rows (oldest first) into one row.
-
-    Score = 55% latest day + 45% multi-day trend score. Trend score
-    uses cumulative delta, delta trend (recent half vs older half),
-    POC migration, repeated absorption and positive-delta day ratio.
-    """
-    latest = dict(day_rows[-1])
-    days_used = len(day_rows)
-    total_buying = sum(r["total_buying"] for r in day_rows)
-    total_selling = sum(r["total_selling"] for r in day_rows)
+def _window_stats(rows):
+    """Multi-day footprint stats for a slice of per-day rows."""
+    total_buying = sum(r["total_buying"] for r in rows)
+    total_selling = sum(r["total_selling"] for r in rows)
     total_qty = total_buying + total_selling
     cum_delta = total_buying - total_selling
-    cum_delta_pct = round(cum_delta / total_qty * 100, 2) if total_qty else 0.0
-    positive_days = sum(1 for r in day_rows if r["delta"] > 0)
-    buy_abs_days = sum(1 for r in day_rows
-                       if r["absorption"] == "Buying absorption at lows")
-    sell_abs_days = sum(1 for r in day_rows
-                        if r["absorption"] == "Selling absorption at highs")
-    pocs = [r["poc"] for r in day_rows if r["poc"]]
-    poc_migration_pct = (round((pocs[-1] - pocs[0]) / pocs[0] * 100, 2)
-                         if len(pocs) >= 2 and pocs[0] else None)
-    half = max(1, days_used // 2)
-    older = day_rows[:-half] if days_used > 1 else []
-    recent = day_rows[-half:]
-    def _avg_delta_pct(rows):
-        qty = sum(r["total_qty"] for r in rows)
-        return (sum(r["delta"] for r in rows) / qty * 100) if qty else 0.0
-    delta_trend = round(_avg_delta_pct(recent) - _avg_delta_pct(older), 1) \
-        if older else 0.0
+    cum_pct = round(cum_delta / total_qty * 100, 2) if total_qty else 0.0
+    positive = sum(1 for r in rows if r["delta"] > 0)
+    buy_abs = sum(1 for r in rows if r.get("absorption") == "Buying absorption at lows")
+    sell_abs = sum(1 for r in rows if r.get("absorption") == "Selling absorption at highs")
+    pocs = [r["poc"] for r in rows if r.get("poc")]
+    poc_mig = (round((pocs[-1] - pocs[0]) / pocs[0] * 100, 2)
+               if len(pocs) >= 2 and pocs[0] else None)
+    half = max(1, len(rows) // 2)
+    older, recent = rows[:-half], rows[-half:]
+    def _avg(rs):
+        qty = sum(r["total_qty"] for r in rs)
+        return (sum(r["delta"] for r in rs) / qty * 100) if qty else 0.0
+    delta_trend = round(_avg(recent) - _avg(older), 1) if older else 0.0
+    # Trend score: cumulative delta is the main multi-day signal.
+    trend = 50.0
+    trend += max(-25, min(25, cum_pct * 0.8))
+    trend += max(-10, min(10, delta_trend * 0.5))
+    if poc_mig is not None:
+        # Bounded: POC falling penalty capped at -4 (ULBSL lesson
+        # 2026-12-30: cumulative +62.4% and prior +74% must not rank
+        # below a contradicting stock only for POC -12%). Rising
+        # POC still helps up to +8.
+        trend += max(-4, min(8, poc_mig * 2))
+    trend += min(8, buy_abs * 4) - min(8, sell_abs * 4)
+    if len(rows) >= 3:
+        trend += (positive / len(rows) - 0.5) * 16
+    trend = max(0, min(100, trend))
+    # Recency-weighted average of per-day scores, latest day capped:
+    # weights grow 12%/day, so in a 10-day window the latest day is
+    # ~15% of this component (~6% of total score), never dominant.
+    weights = [1.12 ** i for i in range(len(rows))]
+    day_avg = (sum(r["score"] * w for r, w in zip(rows, weights))
+               / sum(weights)) if rows else 50.0
+    latest_weight_pct = round(weights[-1] / sum(weights) * 100, 1) if weights else 0
+    score = 0.60 * trend + 0.40 * day_avg
+    return {"cum_delta": cum_delta, "cum_delta_pct": cum_pct,
+            "positive_days": positive, "buy_abs": buy_abs,
+            "sell_abs": sell_abs, "poc_migration_pct": poc_mig,
+            "delta_trend": delta_trend, "trend_score": trend,
+            "day_avg_score": day_avg, "score": score,
+            "latest_weight_pct": latest_weight_pct,
+            "total_qty": total_qty}
 
-    trend_score = 50.0
-    trend_score += max(-25, min(25, cum_delta_pct * 0.8))
-    trend_score += max(-10, min(10, delta_trend * 0.5))
-    if poc_migration_pct is not None:
-        trend_score += max(-8, min(8, poc_migration_pct * 2))
-    trend_score += min(8, buy_abs_days * 4) - min(8, sell_abs_days * 4)
-    if days_used >= 3:
-        trend_score += (positive_days / days_used - 0.5) * 16
-    trend_score = max(0, min(100, trend_score))
+
+def combine_multi_day(day_rows):
+    """Combine up to 15 per-day rows (oldest first) into one decision.
+
+    Alex 2026-12-30: NOT one-day analysis. Latest 10 days = 95%
+    (main analysis), prior 5 days = 5% confirmation only. With only
+    13 days stored, 10 main + 3 prior are used and labelled 13/15 —
+    never pretend 15. Latest single day is capped (~6% of score).
+    """
+    day_rows = day_rows[-MULTI_DAY_WINDOW:]
+    latest = dict(day_rows[-1])
+    days_used = len(day_rows)
+    main_rows = day_rows[-MAIN_DAYS:]
+    prior_rows = day_rows[:-MAIN_DAYS] if days_used > MAIN_DAYS else []
+    main = _window_stats(main_rows)
+    prior = _window_stats(prior_rows) if prior_rows else None
+    if prior:
+        combined = round(MAIN_WEIGHT * main["score"]
+                         + PRIOR_WEIGHT * prior["score"])
+    else:
+        combined = round(main["score"])
+    cum_delta_pct = main["cum_delta_pct"]
+    positive_days = main["positive_days"]
+    delta_trend = main["delta_trend"]
+    poc_migration_pct = main["poc_migration_pct"]
+    buy_abs_days, sell_abs_days = main["buy_abs"], main["sell_abs"]
+
+    # Multi-day POC: exact max-volume price level aggregated over all
+    # days used (from per-day level quantities); fallback to daily
+    # POC quantities for synthetic/legacy rows.
+    agg_levels = {}
+    for r in day_rows:
+        if r.get("_level_qty"):
+            for rate, qty in r["_level_qty"].items():
+                agg_levels[float(rate)] = agg_levels.get(float(rate), 0) + qty
+        elif r.get("poc"):
+            agg_levels[r["poc"]] = agg_levels.get(r["poc"], 0) + (r.get("poc_qty") or r["total_qty"])
+    multi_poc = max(agg_levels, key=agg_levels.get) if agg_levels else None
+    latest_poc = day_rows[-1].get("poc")
 
     reasons = list(latest["reasons"])
     if days_used == 1:
-        reasons.append("Only 1 of 10 footprint days available — "
+        reasons.append("Only 1/15 footprint days available — "
                        "multi-day trend not active yet")
-        combined = latest["score"]
     else:
-        combined = round(latest["score"] * 0.55 + trend_score * 0.45)
         reasons.append(
-            f"{days_used}-day cumulative delta {cum_delta_pct:+.1f}% "
-            f"({positive_days}/{days_used} days buying-dominant)")
+            f"Main {len(main_rows)}-day cumulative delta "
+            f"(volume-weighted) {cum_delta_pct:+.1f}% "
+            f"({positive_days}/{len(main_rows)} "
+            f"days buying-dominant); latest day capped at "
+            f"~{round(main['latest_weight_pct'] * 0.4 * (MAIN_WEIGHT if prior else 1), 1)}% "
+            "of score — not one-day analysis")
         if delta_trend >= 5:
             reasons.append("Buying pressure increasing over recent days")
         elif delta_trend <= -5:
@@ -751,79 +990,122 @@ def combine_multi_day(day_rows):
             direction = "rising" if poc_migration_pct > 0 else "falling"
             reasons.append(
                 f"POC {direction} {abs(poc_migration_pct):.1f}% over "
-                f"{days_used} days (value migrating {direction})")
+                f"main {len(main_rows)} days (value migrating {direction})"
+                + (" — penalty bounded, cumulative delta dominates"
+                   if direction == "falling" else ""))
         if buy_abs_days >= 2:
             reasons.append(f"Repeated buying absorption on {buy_abs_days} days")
         if sell_abs_days >= 2:
             reasons.append(f"Repeated selling absorption on {sell_abs_days} days")
+        if prior:
+            agree = (prior["cum_delta_pct"] > 0) == (cum_delta_pct > 0) \
+                and prior["cum_delta_pct"] != 0
+            reasons.append(
+                f"Prior {len(prior_rows)}-day cumulative delta "
+                f"{prior['cum_delta_pct']:+.1f}% (5% confirmation "
+                f"weight) — "
+                + ("agrees with main 10 days, small bonus"
+                   if agree else
+                   "disagrees with main 10 days, small penalty"))
+        elif days_used > 1:
+            reasons.append(
+                f"{days_used}/15 footprint days available — prior-day "
+                "confirmation not active yet")
+    if multi_poc and latest_poc:
+        reasons.append(
+            f"Latest-day POC {latest_poc:,.1f}; {days_used}-day POC "
+            f"{multi_poc:,.1f} (max-volume price level)")
 
     liquid = not any("Low liquidity" in r for r in latest["reasons"])
     decision = _decision_for(combined, liquid)
+    latest.pop("_level_qty", None)
     latest.update({
         "score": combined, "decision": decision, "reasons": reasons,
         "latest_day_score": day_rows[-1]["score"],
-        "trend_score": round(trend_score),
-        "days_used": days_used,
-        "cum_delta": cum_delta, "cum_delta_pct": cum_delta_pct,
+        "trend_score": round(main["trend_score"]),
+        "days_used": days_used, "window": MULTI_DAY_WINDOW,
+        "main_days": len(main_rows), "prior_days": len(prior_rows),
+        "cum_delta": main["cum_delta"], "cum_delta_pct": cum_delta_pct,
+        "prior_cum_delta_pct": prior["cum_delta_pct"] if prior else None,
         "positive_days": positive_days,
         "delta_trend": delta_trend,
         "poc_migration_pct": poc_migration_pct,
         "buy_absorption_days": buy_abs_days,
         "sell_absorption_days": sell_abs_days,
+        "latest_poc": latest_poc, "multi_poc": multi_poc,
+        "poc_15d": multi_poc,
+        "close_vs_multi_poc_pct": round(
+            (latest["close"] - multi_poc) / multi_poc * 100, 2)
+        if multi_poc and latest.get("close") else None,
     })
     if decision not in ("Strong Buy Setup", "Buy Setup"):
         latest["entry"] = latest["stop"] = latest["target"] = None
         latest["entry_zone"] = None
     elif latest.get("entry") is None and latest.get("close"):
-        close, poc = latest["close"], latest.get("poc")
-        entry = round(min(close, poc), 2) if poc else round(close, 2)
+        close = latest["close"]
+        poc_ref = multi_poc or latest.get("poc")
+        entry = round(min(close, poc_ref), 2) if poc_ref else round(close, 2)
         latest["entry"] = entry
         latest["entry_zone"] = [entry, round(close, 2)]
-        anchor = min(poc, latest["candle_low"]) if poc and latest.get("candle_low") else (poc or close)
+        anchor = min(poc_ref, latest["candle_low"]) if poc_ref and latest.get("candle_low") else (poc_ref or close)
         latest["stop"] = round(min(anchor, entry) * 0.98, 2)
         latest["target"] = round(max((latest.get("candle_high") or close) * 1.05, entry * 1.08), 2)
-    # Distribution gate must survive combination, plus extended-run
-    # gate: price already ran >=8% in window + latest volume spike
-    # >=2.5x = late chasing / distribution, cap at Watch.
-    closes = [r["close"] for r in day_rows if r.get("close")]
+    # Gates that must survive combination.
+    closes = [r["close"] for r in main_rows if r.get("close")]
     run_up = (closes[-1] - closes[0]) / closes[0] * 100 if len(closes) >= 2 and closes[0] else 0.0
     latest_vol = day_rows[-1].get("volume_ratio") or 0
+    def _cap_watch():
+        latest["decision"] = "Watch"
+        latest["entry"] = latest["stop"] = latest["target"] = None
+        latest["entry_zone"] = None
     if run_up >= 8 and latest_vol >= 2.5 and latest["decision"] in ("Strong Buy Setup", "Buy Setup"):
-        latest["decision"] = "Watch"
-        latest["distribution_risk"] = True
+        _cap_watch(); latest["distribution_risk"] = True
         latest["reasons"].append(
-            f"Distribution risk: price already up {run_up:.1f}% in {days_used} days "
-            f"with {latest_vol:.1f}x volume spike — extended, capped at Watch")
-        latest["entry"] = latest["stop"] = latest["target"] = None
-        latest["entry_zone"] = None
+            f"Distribution risk: price already up {run_up:.1f}% in main "
+            f"{len(main_rows)} days with {latest_vol:.1f}x volume spike "
+            "— extended, capped at Watch")
     if day_rows[-1].get("distribution_risk") and latest["decision"] in ("Strong Buy Setup", "Buy Setup"):
-        latest["decision"] = "Watch"
-        latest["entry"] = latest["stop"] = latest["target"] = None
-        latest["entry_zone"] = None
-    # Coverage/liquidity cap must survive multi-day combination.
+        _cap_watch()
+    if day_rows[-1].get("operator_risk") and latest["decision"] in ("Strong Buy Setup", "Buy Setup"):
+        _cap_watch()  # reason already in latest-day reasons
+    if day_rows[-1].get("divergence") == "trapped_buyers" \
+            and latest["decision"] in ("Strong Buy Setup", "Buy Setup"):
+        _cap_watch()  # STC-type trapped buyers, reason in latest reasons
+    if day_rows[-1].get("latest_contradiction") \
+            and latest["decision"] == "Strong Buy Setup":
+        latest["decision"] = "Buy Setup"  # SHINE-type, reason stated
+    _block = day_rows[-1].get("block")
+    if _block and _block.get("share_pct", 0) > 70 and _block.get("round_qty") \
+            and latest["decision"] in ("Strong Buy Setup", "Buy Setup"):
+        # UMHL-type block day: Watch, unless prior/main genuine
+        # buying is strong (cum >=20%, >=6 buying days, prior agrees)
+        # -- then at most Buy, never Strong Buy on the block day.
+        _genuine = (cum_delta_pct >= 20 and positive_days >= 6
+                    and (not prior or prior["cum_delta_pct"] > 0))
+        if _genuine:
+            latest["decision"] = "Buy Setup"
+            latest["reasons"].append(
+                "Block Transfer day, but main/prior genuine buying is "
+                "strong — capped at Buy, not Strong Buy")
+        else:
+            _cap_watch()
     if any("incomplete data" in r or "Low liquidity" in r for r in latest["reasons"]) \
-            and decision in ("Strong Buy Setup", "Buy Setup"):
-        latest["decision"] = "Watch"
-        latest["entry"] = latest["stop"] = latest["target"] = None
-        latest["entry_zone"] = None
-    # SuperTrend gate must survive combination: combined Strong Buy
-    # also requires latest SuperTrend 10:2 green, else Buy Setup.
+            and latest["decision"] in ("Strong Buy Setup", "Buy Setup"):
+        _cap_watch()
     if latest["decision"] == "Strong Buy Setup" \
             and latest.get("supertrend_trend") != 1:
         latest["decision"] = "Buy Setup"
         if not any("SuperTrend 10:2" in r for r in latest["reasons"]):
             latest["reasons"].append(
                 "SuperTrend 10:2 not green — demoted from Strong Buy Setup")
-    # Selling-exhaustion reversal: Avoid/Strong Avoid -> Watch only.
+    # Selling-exhaustion reversal on main window: Watch only, never Buy.
     rev_score, rev_reasons = detect_selling_exhaustion(
-        day_rows, cum_delta_pct, delta_trend, poc_migration_pct, buy_abs_days)
+        main_rows, cum_delta_pct, delta_trend, poc_migration_pct, buy_abs_days)
     latest["reversal_score"] = rev_score
     latest["reversal_candidate"] = bool(
         rev_score >= 55 and latest["decision"] in ("Avoid", "Strong Avoid"))
     if latest["reversal_candidate"]:
-        latest["decision"] = "Watch"
-        latest["entry"] = latest["stop"] = latest["target"] = None
-        latest["entry_zone"] = None
+        _cap_watch()
         trigger = latest.get("candle_high")
         invalid = latest.get("candle_low")
         latest["reversal_trigger"] = round(trigger, 2) if trigger else None
@@ -863,7 +1145,7 @@ def analyze_multi_day(window=MULTI_DAY_WINDOW):
     return rows, len(dates), window
 
 
-SNAPSHOT_KEY = "daily-footprint-v7"
+SNAPSHOT_KEY = "daily-footprint-v9"
 
 
 def _snapshot_fingerprint():
@@ -878,7 +1160,7 @@ def _snapshot_fingerprint():
 
 
 def compute_snapshot_payload():
-    """Heavy path: 10-day analysis + accuracy backtest. Run once."""
+    """Heavy path: 15-day (10 main 95% + prior 5 confirmation 5%) analysis + accuracy backtest. Run once."""
     day = latest_contract_date()
     rows, days_available, window = analyze_multi_day() if day else ([], 0, MULTI_DAY_WINDOW)
     return {

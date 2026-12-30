@@ -3,8 +3,7 @@
 {% block content %}
 <div class="hero">
   <h1>Daily Candle Footprint</h1>
-  <p>Market Information · Order-flow decision from up to {{ window }}
-  days of floorsheet footprint and candles.{% if day %} Data as of
+  <p>Market Information · Order-flow decision from up to {{ window }} days of floorsheet footprint and candles — latest 10 days are the main analysis (95% weight), prior 5 days are confirmation only (5%). Not one-day analysis.{% if day %} Data as of
   <strong>{{ day }}</strong> — <strong>{{ days_available }} of {{ window }}
   footprint days available</strong>{% if days_available < window %}
   (more days are added each time contract floorsheet is imported; the
@@ -38,7 +37,7 @@
   <thead>
     <tr>
       <th>Stock</th><th>Decision</th><th>Score</th><th>Days</th><th>Close</th>
-      <th>Buy / Sell %</th><th>Delta %</th><th>{{ window }}D Cum. Delta %</th><th>POC</th>
+      <th>Buy / Sell %</th><th>Delta %</th><th>10D Cum. Delta %</th><th>Latest POC</th><th>{{ window }}D POC</th>
       <th>Close vs POC</th><th>Volume vs Avg</th><th>SuperTrend 10:2</th>
       <th>Fibonacci S / R</th>
       <th>Entry / Stop / Target</th><th>Why</th>
@@ -67,7 +66,8 @@
       <td>{% if row.cum_delta_pct > 0 %}<span class="valid">+{{ row.cum_delta_pct }}%</span>
           {% elif row.cum_delta_pct < 0 %}<span class="invalid">{{ row.cum_delta_pct }}%</span>
           {% else %}0%{% endif %}</td>
-      <td>{% if row.poc %}{{ row.poc|floatformat:1 }}{% else %}—{% endif %}</td>
+      <td>{% if row.latest_poc %}{{ row.latest_poc|floatformat:1 }}{% elif row.poc %}{{ row.poc|floatformat:1 }}{% else %}—{% endif %}</td>
+      <td>{% if row.multi_poc %}{{ row.multi_poc|floatformat:1 }}{% else %}—{% endif %}</td>
       <td>{% if row.close_vs_poc_pct is not None %}{{ row.close_vs_poc_pct }}%{% else %}—{% endif %}</td>
       <td>{% if row.volume_ratio %}{{ row.volume_ratio }}x{% else %}—{% endif %}</td>
       <td>{% if row.supertrend_trend == 1 %}<span class="valid">Green</span>
@@ -89,7 +89,7 @@
       </td>
     </tr>
   {% empty %}
-    <tr><td colspan="15">No stock matched. Contract data exists for
+    <tr><td colspan="16">No stock matched. Contract data exists for
     {{ day }}, but the search/filter found nothing.</td></tr>
   {% endfor %}
   </tbody>

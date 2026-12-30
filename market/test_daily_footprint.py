@@ -93,7 +93,7 @@ class DailyFootprintPageTests(TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertContains(response, "Daily Candle Footprint")
         self.assertContains(response, "HDL")
-        self.assertContains(response, "buying pressure")
+        self.assertContains(response, "buying pressure: Latest-day delta")
         self.assertContains(response, reverse("chart_detail", args=["HDL"]))
 
     def test_page_honest_accuracy_note_without_history(self):
@@ -118,7 +118,7 @@ class DailyFootprintPageTests(TestCase):
         self.assertContains(market, reverse("daily_candle_footprint"))
         menu = self.client.get(
             reverse("phase1_page", args=["market-toppers"]))
-        self.assertContains(menu, "Daily Candle Footprint")
+        self.assertContains(menu, "Daily Footprint")
 
     def test_page_without_contract_data(self):
         FloorsheetContract.objects.all().delete()
@@ -146,27 +146,28 @@ class MultiDayFootprintTests(TestCase):
                 rate += Decimal("0.2")  # rising rates = buying tick rule
                 FloorsheetContract.objects.create(
                     company=self.company, date=day,
+                    contract_id=str(100000 + i),
                     buyer_broker=self.buyer, seller_broker=self.seller,
                     quantity=200, rate=rate)
 
     def test_multi_day_combines_days_and_reports_honestly(self):
         from .footprint_daily import analyze_multi_day
         rows, days_available, window = analyze_multi_day()
-        self.assertEqual((days_available, window), (3, 10))
+        self.assertEqual((days_available, window), (3, 15))
         self.assertEqual(len(rows), 1)
         row = rows[0]
         self.assertEqual(row["days_used"], 3)
         self.assertGreater(row["cum_delta_pct"], 0)
         self.assertEqual(row["positive_days"], 3)
         self.assertIsNotNone(row["poc_migration_pct"])
-        self.assertTrue(any("3-day cumulative delta" in r
+        self.assertTrue(any("Main 3-day cumulative delta" in r
                             for r in row["reasons"]))
 
     def test_page_shows_days_of_window(self):
         response = self.client.get(reverse("daily_candle_footprint"))
         self.assertEqual(response.status_code, 200)
-        self.assertContains(response, "3 of 10")
-        self.assertContains(response, "3/10")
+        self.assertContains(response, "3 of 15")
+        self.assertContains(response, "3/15")
 
     def test_short_history_note_on_chart(self):
         response = self.client.get(
@@ -474,3 +475,225 @@ class FibonacciRetracementTests(TestCase):
         fib = fibonacci_retracement(self._snorl_candles(), close=820.0)
         self.assertEqual(fib["support_ratio"], "0.500")
         self.assertGreater(fib["score_adjustment"], 0)
+
+
+class FifteenDaySystemTests(TestCase):
+    """Alex 2026-12-30: 15-day system, 10 main (95%) + prior 5 (5%
+    confirmation), latest day capped, operator gate ANLB/BJHL."""
+
+    def _row(self, delta, qty=20000, score=80, poc=750.0, close=761.0,
+             trades=183):
+        buying = (qty + delta) // 2
+        return {"score": score, "decision": "Strong Buy Setup",
+                "reasons": [], "total_buying": buying,
+                "total_selling": qty - buying, "total_qty": qty,
+                "trades": trades, "delta": delta,
+                "delta_pct": round(delta / qty * 100, 2),
+                "buy_pct": 50, "sell_pct": 50, "poc": poc,
+                "poc_qty": 6000, "close": close,
+                "close_vs_poc_pct": 0, "absorption": None,
+                "distribution_risk": False, "operator_risk": False,
+                "volume_ratio": 1.2, "entry": poc, "entry_zone": [poc, close],
+                "stop": poc * 0.98, "target": close * 1.08,
+                "coverage_pct": 100.0, "candle_low": close * 0.98,
+                "candle_high": close * 1.01, "supertrend_trend": 1}
+
+    def test_snorl_pattern_13_of_15_prior_confirmation(self):
+        from .footprint_daily import combine_multi_day
+        # Prior 3 days + main 10; SNORL-like green deltas incl.
+        # Dec22 +3355, Dec23 +711, Dec28 +17147, Dec29 +11524.
+        deltas = [2000, 2500, 3000, 3355, 711, 4000, 5000, 6000,
+                  7000, 8000, 9000, 17147, 11524]
+        rows = [self._row(d, poc=720 + i * 4) for i, d in enumerate(deltas)]
+        rows[-1]["poc"] = 769.9  # Dec29 latest-day POC (Alex)
+        combined = combine_multi_day(rows)
+        self.assertEqual(combined["days_used"], 13)
+        self.assertEqual(combined["main_days"], 10)
+        self.assertEqual(combined["prior_days"], 3)
+        self.assertEqual(combined["latest_poc"], 769.9)
+        self.assertIsNotNone(combined["multi_poc"])
+        self.assertGreater(combined["cum_delta_pct"], 0)
+        self.assertTrue(any("Prior 3-day cumulative delta" in r
+                            and "agrees" in r for r in combined["reasons"]))
+        self.assertTrue(any("not one-day analysis" in r
+                            for r in combined["reasons"]))
+
+    def test_prior_disagreement_small_penalty_only(self):
+        from .footprint_daily import combine_multi_day
+        main = [self._row(6000) for _ in range(10)]
+        agree = combine_multi_day([self._row(6000) for _ in range(5)] + main)
+        disagree = combine_multi_day(
+            [self._row(-6000, score=20) for _ in range(5)] + main)
+        self.assertGreater(agree["score"], disagree["score"])
+        self.assertLessEqual(agree["score"] - disagree["score"], 6)
+        self.assertTrue(any("disagrees" in r
+                            for r in disagree["reasons"]))
+
+    def test_latest_day_cannot_dominate(self):
+        from .footprint_daily import combine_multi_day
+        weak = [self._row(-8000, score=15) for _ in range(9)]
+        combined = combine_multi_day(weak + [self._row(18000, score=100)])
+        # One huge latest day must not create a Buy from 9 weak days.
+        self.assertNotIn(combined["decision"],
+                         ("Buy Setup", "Strong Buy Setup"))
+
+    def test_operator_gate_anlb_bjhl_not_snorl(self):
+        # ANLB: main volume ~4450, close painted 4998, thin.
+        anlb = analyze_stock(
+            [{"rate": 4450.0, "buying_qty": 900, "selling_qty": 600,
+              "trades": 50, "total_qty": 1500},
+             {"rate": 4998.0, "buying_qty": 184, "selling_qty": 0,
+              "trades": 15, "total_qty": 184}],
+            {"open": 4451, "high": 4998, "low": 4401.3, "close": 4998,
+             "volume": 1684}, volume_ratio=1.9, coverage_pct=100.0,
+            supertrend_trend=1)
+        self.assertTrue(anlb["operator_risk"])
+        self.assertEqual(anlb["decision"], "Watch")
+        self.assertIsNone(anlb["entry"])
+        # BJHL: main volume 475-476, close 485 last moment, 0.4x vol.
+        bjhl = analyze_stock(
+            [{"rate": 475.5, "buying_qty": 700, "selling_qty": 400,
+              "trades": 40, "total_qty": 1100},
+             {"rate": 485.0, "buying_qty": 394, "selling_qty": 0,
+              "trades": 15, "total_qty": 394}],
+            {"open": 478, "high": 485, "low": 473.2, "close": 485,
+             "volume": 1494}, volume_ratio=0.4, coverage_pct=100.0,
+            supertrend_trend=1)
+        self.assertTrue(bjhl["operator_risk"])
+        self.assertEqual(bjhl["decision"], "Watch")
+        # SNORL genuine: 22,892 kitta, 183 trades, close near POC/VWAP.
+        snorl = analyze_stock(
+            [{"rate": 760.0, "buying_qty": 9000, "selling_qty": 4000,
+              "trades": 100, "total_qty": 13000},
+             {"rate": 769.9, "buying_qty": 6000, "selling_qty": 3892,
+              "trades": 83, "total_qty": 9892}],
+            {"open": 746, "high": 770, "low": 746, "close": 761,
+             "volume": 22892}, volume_ratio=1.2, coverage_pct=100.0,
+            supertrend_trend=1)
+        self.assertFalse(snorl["operator_risk"])
+        self.assertEqual(snorl["poc"], 760.0)
+
+
+class BulkDivergenceTests(TestCase):
+    """Alex 2026-12-30 evening: SHINE Strong Buy on -3.8% latest
+    delta, STC trapped buyers, UMHL 30k block, ULBSL POC ranking,
+    exact delta labels."""
+
+    def _row(self, delta, qty=20000, score=80, poc=750.0, close=761.0):
+        buying = (qty + delta) // 2
+        return {"score": score, "decision": "Strong Buy Setup",
+                "reasons": [], "total_buying": buying,
+                "total_selling": qty - buying, "total_qty": qty,
+                "trades": 183, "delta": delta,
+                "delta_pct": round(delta / qty * 100, 2),
+                "buy_pct": 50, "sell_pct": 50, "poc": poc,
+                "poc_qty": 6000, "close": close,
+                "close_vs_poc_pct": 0, "absorption": None,
+                "distribution_risk": False, "operator_risk": False,
+                "volume_ratio": 1.2, "entry": poc, "entry_zone": [poc, close],
+                "stop": poc * 0.98, "target": close * 1.08,
+                "coverage_pct": 100.0, "candle_low": close * 0.98,
+                "candle_high": close * 1.01, "supertrend_trend": 1}
+
+    def test_pressure_wording_thresholds(self):
+        from .footprint_daily import pressure_label
+        self.assertEqual(pressure_label(-3.82), "Mild selling pressure")
+        self.assertEqual(pressure_label(50.34), "Strong buying pressure")
+        self.assertEqual(pressure_label(92.56), "Strong buying pressure")
+        self.assertEqual(pressure_label(-20), "Moderate selling pressure")
+        self.assertEqual(pressure_label(5), "Mild buying pressure")
+
+    def test_shine_contradiction_cannot_strong_buy(self):
+        from .footprint_daily import combine_multi_day
+        # SHINE: main10 cum +21.2%, 5/10 buying, latest -3.82% close low.
+        rows = [self._row(9000, score=85, poc=400 + i) for i in range(5)]
+        rows += [self._row(1000, score=70, poc=405 + i) for i in range(4)]
+        shine_latest = analyze_stock(
+            [{"rate": 413.0, "buying_qty": 4810, "selling_qty": 5190,
+              "trades": 120, "total_qty": 10000}],
+            {"open": 420, "high": 425, "low": 408, "close": 409,
+             "volume": 10000}, volume_ratio=1.1, coverage_pct=100.0,
+            supertrend_trend=1)
+        self.assertTrue(shine_latest["latest_contradiction"])
+        self.assertTrue(any("Mild selling pressure: Latest-day delta"
+                            in r for r in shine_latest["reasons"]))
+        self.assertFalse(any("Strong selling" in r
+                             for r in shine_latest["reasons"]))
+        shine_latest.update({"score": 90, "supertrend_trend": 1})
+        combined = combine_multi_day(rows + [shine_latest])
+        self.assertNotEqual(combined["decision"], "Strong Buy Setup")
+        self.assertTrue(any("Main 10-day cumulative delta "
+                            "(volume-weighted)" in r
+                            for r in combined["reasons"]))
+
+    def test_stc_trapped_buyers_divergence(self):
+        # STC Dec 18: buying 671, selling 52, delta +619, red candle
+        # open 5799.5 high 5800 low/close 5735.3, 10 trades.
+        stc = analyze_stock(
+            [{"rate": 5799.5, "buying_qty": 671, "selling_qty": 0,
+              "trades": 7, "total_qty": 671},
+             {"rate": 5735.3, "buying_qty": 0, "selling_qty": 52,
+              "trades": 3, "total_qty": 52}],
+            {"open": 5799.5, "high": 5800, "low": 5735.3,
+             "close": 5735.3, "volume": 723},
+            volume_ratio=1.6, coverage_pct=100.0, supertrend_trend=1)
+        self.assertEqual(stc["divergence"], "trapped_buyers")
+        self.assertNotIn(stc["decision"],
+                         ("Buy Setup", "Strong Buy Setup"))
+        self.assertTrue(any("trapped buyers" in r
+                            for r in stc["reasons"]))
+
+    def test_selling_absorption_divergence_bonus(self):
+        row = analyze_stock(
+            [{"rate": 500.0, "buying_qty": 3000, "selling_qty": 7000,
+              "trades": 150, "total_qty": 10000}],
+            {"open": 490, "high": 512, "low": 488, "close": 510,
+             "volume": 10000}, volume_ratio=1.3, coverage_pct=100.0,
+            supertrend_trend=1)
+        self.assertEqual(row["divergence"], "selling_absorption")
+
+    def test_umhl_block_transfer_capped(self):
+        from .footprint_daily import (block_adjusted_delta_pct,
+                                      combine_multi_day, detect_block)
+        # UMHL Dec 29: 30,000 at 497 broker 62->100 of 35,158 total.
+        contracts = (
+            [{"rate": 497, "qty": 10000, "buyer": 100, "seller": 62,
+              "side": "buying"}] * 2
+            + [{"rate": 497, "qty": 5000, "buyer": 100, "seller": 62,
+                "side": "buying"}] * 2
+            + [{"rate": 500 + i, "qty": 515, "buyer": 34 + i,
+                "seller": 58, "side": "buying" if i % 2 else "selling"}
+               for i in range(10)])
+        block = detect_block(contracts)
+        self.assertIsNotNone(block)
+        self.assertGreater(block["share_pct"], 70)
+        self.assertEqual(block["buyer"], 100)
+        self.assertEqual(block["seller"], 62)
+        adj, capped = block_adjusted_delta_pct(30000, 35158, block)
+        self.assertTrue(capped)
+        self.assertLessEqual(adj, 45)  # raw ~85%, capped near 40%
+        # Combined: weak prior/main -> Watch on block day.
+        rows = [self._row(500, score=60) for _ in range(12)]
+        latest = self._row(30000, qty=35158, score=95)
+        latest["block"] = block
+        latest["block_transfer"] = True
+        combined = combine_multi_day(rows + [latest])
+        self.assertEqual(combined["decision"], "Watch")
+        # Genuine strong main+prior -> at most Buy, never Strong Buy.
+        strong = [self._row(9000, score=90) for _ in range(12)]
+        combined2 = combine_multi_day(strong + [dict(latest)])
+        self.assertEqual(combined2["decision"], "Buy Setup")
+
+    def test_ulbsl_poc_falling_bounded_not_below_shine(self):
+        from .footprint_daily import combine_multi_day
+        # ULBSL-type: cum +62%, prior agrees, POC falling -12%.
+        ulbsl = [self._row(12400, score=88, poc=2700 - i * 36)
+                 for i in range(13)]
+        ulbsl[-1]["poc"] = 2443.4
+        combined = combine_multi_day(ulbsl)
+        self.assertIn(combined["decision"],
+                      ("Buy Setup", "Strong Buy Setup"))
+        self.assertTrue(any("penalty bounded" in r
+                            for r in combined["reasons"]))
+        self.assertTrue(any("Prior 3-day cumulative delta" in r
+                            for r in combined["reasons"]))
