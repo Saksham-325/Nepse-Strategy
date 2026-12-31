@@ -77,15 +77,16 @@ class Command(BaseCommand):
                     "complete it; re-running is safe."
                 )
 
-        # Rolling delete: keep only the last 60 days of contract rows
+        # Rolling delete: keep last 75 trading days of contract rows
+        # (60 signal days + 15 footprint history; ~105 calendar days)
         # so footprint storage never grows without bound. Broker
         # summaries and candles are never deleted.
         try:
             from .backfill_footprint import prune_old_contracts
-            deleted, cutoff = prune_old_contracts(keep_days=60)
+            deleted, cutoff = prune_old_contracts(keep_trading_days=75)
             if cutoff is not None:
                 print(f"\nContract rolling delete: removed {deleted:,} "
-                      f"rows older than {cutoff} (keeping last 60 days).")
+                      f"rows older than {cutoff} (keeping last 75 trading days).")
         except Exception as exc:
             warnings.append("prune_old_contracts")
             print(f"WARNING: contract rolling delete failed: {exc}")

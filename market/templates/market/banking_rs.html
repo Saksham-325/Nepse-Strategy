@@ -1,0 +1,97 @@
+{% extends "market/base.html" %}
+{% block title %}Banking Sector RS Strategy | NEPSE Intelligence Pro{% endblock %}
+{% block content %}
+<div class="hero">
+  <h1>Banking Sector RS Strategy</h1>
+  <p>Commercial Banks only. Sector relative strength + EMA20 pullback,
+     POC-limit entry, target 1.5R. Paper signals only.</p>
+  <p><strong>Data as of:</strong> {{ data.as_of|default:"—" }} ·
+     <strong>Banking sector RS20:</strong> {{ data.sector_rs20|default:"—" }}%</p>
+</div>
+
+<div class="card">
+  <h2>Banking Resistance Check</h2>
+  {% if data.banking_warning.available %}
+  <p>Banking index {{ data.banking_warning.index_close }} ·
+     60-session high {{ data.banking_warning.high_60 }} ·
+     distance to high {{ data.banking_warning.distance_to_high_pct }}%</p>
+  {% endif %}
+  <p>{% if data.banking_warning.warning %}<strong>Warning:</strong> {% endif %}
+     {{ data.banking_warning.note }}</p>
+</div>
+
+<div class="card">
+  <h2>BUY Candidates (Paper)</h2>
+  {% if data.candidates %}
+  <table>
+    <thead><tr><th>Symbol</th><th>Close</th><th>Entry Limit (POC)</th>
+      <th>Stop</th><th>Target (1.5R)</th><th>Risk %</th>
+      <th>Qty (0.5% risk / Rs. 1,00,000)</th><th>Stock Ret20</th>
+      <th>Sector Ret20</th></tr></thead>
+    <tbody>
+    {% for c in data.candidates %}
+      <tr><td><strong>{{ c.symbol }}</strong></td><td>{{ c.close }}</td>
+        <td>{{ c.entry_limit }}</td><td>{{ c.stop }}</td>
+        <td>{{ c.target }}</td><td>{{ c.risk_pct }}%</td>
+        <td>{{ c.qty_risk_based }}</td><td>{{ c.ret20_pct }}%</td>
+        <td>{{ c.sector_ret20_pct }}%</td></tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  <p>Place a limit order at the entry price; if it does not fill in
+     3 sessions, skip the trade. Do not chase the close price.</p>
+  {% else %}
+  <p>{{ data.empty_note }}</p>
+  {% endif %}
+</div>
+
+<div class="card">
+  <h2>SELL Signals (Paper Positions)</h2>
+  {% if data.sell_signals %}
+  <table>
+    <thead><tr><th>Symbol</th><th>Hold Variant</th><th>Reason</th>
+      <th>Entry</th><th>Exit</th><th>Return (after costs)</th></tr></thead>
+    <tbody>
+    {% for s in data.sell_signals %}
+      <tr><td><strong>{{ s.symbol }}</strong></td>
+        <td>{{ s.variant_hold }} sessions</td><td>{{ s.exit_reason }}</td>
+        <td>{{ s.entry_limit }}</td><td>{{ s.exit_price }}</td>
+        <td>{{ s.return_pct }}%</td></tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  {% else %}
+  <p>No SELL signal today.</p>
+  {% endif %}
+  {% if data.paper_positions %}
+  <h3>Open / Pending Paper Positions</h3>
+  <table>
+    <thead><tr><th>Symbol</th><th>Hold</th><th>Status</th><th>Entry Limit</th>
+      <th>Stop</th><th>Target</th><th>Sessions Held</th></tr></thead>
+    <tbody>
+    {% for p in data.paper_positions %}
+      <tr><td>{{ p.symbol }}</td><td>{{ p.variant_hold }}</td>
+        <td>{{ p.status }}</td><td>{{ p.entry_limit }}</td>
+        <td>{{ p.stop }}</td><td>{{ p.target }}</td>
+        <td>{{ p.sessions_held }}</td></tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  {% endif %}
+</div>
+
+<div class="card">
+  <h2>Backtest Results (Honest)</h2>
+  <table>
+    <thead><tr><th>Variant</th><th>Trades</th><th>Win Rate</th>
+      <th>Average Return</th></tr></thead>
+    <tbody>
+    {% for s in data.backtest_stats %}
+      <tr><td>{{ s.variant }}</td><td>{{ s.trades }}</td>
+        <td>{{ s.win_pct }}%</td><td>+{{ s.avg_pct }}%</td></tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  <p>{{ data.honesty_note }}</p>
+</div>
+{% endblock %}

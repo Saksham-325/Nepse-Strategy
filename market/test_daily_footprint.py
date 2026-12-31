@@ -1,7 +1,7 @@
 from datetime import date, timedelta
 from decimal import Decimal
 
-from django.test import TestCase
+from django.test import SimpleTestCase, TestCase
 from django.urls import reverse
 
 from .footprint_daily import ACCURACY_NOTE, accuracy_summary, analyze_stock
@@ -746,3 +746,379 @@ class AuditFixTests(TestCase):
         self.assertEqual(simulate_trade(100, 95, 110, fut2)["outcome"], "stop")
         self.assertIsNone(simulate_trade(100, 95, 110,
                                          [(0, 115, 116, 114, 115)]))
+
+
+class PaperTrackingTests(TestCase):
+    """Paper variants only; live rules unchanged (2026-12-30)."""
+
+    def test_variants_separate(self):
+        from .footprint_daily import simulate_variant
+        row = {"entry": 100, "stop": 95, "target": 120, "close": 105,
+               "multi_poc": 98}
+        fut = [(i, 100, 103, 97, 102) for i in range(6)]
+        fut += [(6, 102, 111, 101, 110)]
+        base = simulate_variant(row, fut, "baseline")
+        short = simulate_variant(row, fut, "shorter_target")
+        poc = simulate_variant(row, fut, "poc_limit")
+        self.assertEqual(base["outcome"], "timeout")
+        self.assertEqual(short["outcome"], "target")
+        self.assertEqual(poc["fill"], 98)
+
+    def test_poc_limit_no_fill(self):
+        from .footprint_daily import simulate_variant
+        row = {"entry": 100, "stop": 95, "target": 120, "close": 105,
+               "multi_poc": 90}
+        fut = [(i, 100, 103, 99, 102) for i in range(6)]
+        self.assertEqual(simulate_variant(row, fut, "poc_limit")["outcome"],
+                         "no_fill")
+
+    def test_cooldown_and_regime(self):
+        from datetime import date, timedelta
+        from .footprint_daily import apply_cooldown, classify_regime
+        d0 = date(2026, 12, 1)
+        sigs = [(d0 + timedelta(days=i), {"symbol": "SABBL"})
+                for i in range(6)]
+        sigs.append((d0 + timedelta(days=10), {"symbol": "SABBL"}))
+        self.assertEqual(len(apply_cooldown(sigs, 5)), 2)
+        closes = [(d0 + timedelta(days=i), 100 - i) for i in range(10)]
+        self.assertEqual(classify_regime(closes, d0 + timedelta(days=9)),
+                         "down")
+        self.assertEqual(classify_regime([], d0), "unknown")
+
+
+class PaperTrackingFixTests(TestCase):
+    """2026-12-30 audit gaps: POC accounting, market-session
+    cooldown, durable records, dynamic warning, regime caution."""
+
+    def test_poc_limit_reconciles(self):
+        from .footprint_daily import simulate_variant, _variant_stats
+        base = {"entry": 100, "stop": 95, "target": 120, "close": 105}
+        fut_fill = [(i, 100, 103, 97, 102) for i in range(6)]
+        fut_none = [(i, 100, 103, 99, 102) for i in range(6)]
+        # Gap through limit and stop: touched but invalid fill.
+        fut_gap = [(0, 90, 92, 89, 91)] + fut_none[1:]
+        sims = [
+            simulate_variant(dict(base, multi_poc=98), fut_fill, "poc_limit"),
+            simulate_variant(dict(base, multi_poc=90), fut_none, "poc_limit"),
+            simulate_variant(dict(base, multi_poc=98), fut_gap, "poc_limit"),
+            simulate_variant(dict(base, multi_poc=110), fut_fill, "poc_limit"),
+        ]
+        self.assertEqual([s["outcome"] for s in sims],
+                         ["timeout", "no_fill", "invalid_fill", "ineligible"])
+        stats = _variant_stats(sims)
+        self.assertEqual(stats["eligible"], 3)
+        self.assertEqual(stats["eligible"], stats["filled"]
+                         + stats["no_fill"] + stats["invalid_fill"])
+        self.assertEqual(stats["ineligible"], 1)
+        self.assertEqual(stats["total_signals"], 4)
+
+    def test_cooldown_uses_market_sessions(self):
+        from datetime import date, timedelta
+        from .footprint_daily import apply_cooldown
+        d0 = date(2026, 12, 1)
+        # Market open only on d0, d0+4, d0+8, d0+9 (holidays between).
+        calendar = [d0, d0 + timedelta(days=4), d0 + timedelta(days=8),
+                    d0 + timedelta(days=9), d0 + timedelta(days=15),
+                    d0 + timedelta(days=16), d0 + timedelta(days=17),
+                    d0 + timedelta(days=18)]
+        sigs = [(d0, {"symbol": "SABBL"}),
+                # 9 calendar days later but only 3 market sessions.
+                (d0 + timedelta(days=9), {"symbol": "SABBL"}),
+                # 7 market sessions after the first: kept.
+                (d0 + timedelta(days=18), {"symbol": "SABBL"})]
+        kept = apply_cooldown(sigs, 5, trading_sessions=calendar)
+        self.assertEqual([d for d, _ in kept],
+                         [d0, d0 + timedelta(days=18)])
+
+    def test_records_merge_idempotent_and_updates(self):
+        from .footprint_daily import merge_paper_records
+        rec = {"symbol": "SNORL", "signal_date": "2026-12-29",
+               "variant": "baseline", "outcome": "pending",
+               "return_pct": None, "first_seen_as_of": "2026-12-29",
+               "last_seen_as_of": "2026-12-29"}
+        merged, new, upd = merge_paper_records({}, [rec])
+        self.assertEqual((new, upd, len(merged)), (1, 0, 1))
+        merged2, new2, upd2 = merge_paper_records(merged, [dict(rec)])
+        self.assertEqual((new2, upd2), (0, 0))  # idempotent rerun
+        matured = dict(rec, outcome="target", return_pct=5.0,
+                       last_seen_as_of="2027-01-05")
+        merged3, new3, upd3 = merge_paper_records(merged2, [matured])
+        self.assertEqual((new3, upd3), (0, 1))
+        only = list(merged3.values())[0]
+        self.assertEqual(only["outcome"], "target")
+        self.assertEqual(only["first_seen_as_of"], "2026-12-29")
+
+    def test_dynamic_warning_and_regime_caution(self):
+        from .footprint_daily import _paper_warning, _regime_caution
+        note = _paper_warning({"samples": 151, "win_rate": 26.5,
+                               "avg_pct": -1.62})
+        self.assertIn("151 samples", note)
+        self.assertIn("negative", note)
+        self.assertIn("No usable", _paper_warning({"samples": 0}))
+        self.assertIn("small sample", _regime_caution(16, 16))
+        self.assertIsNone(_regime_caution(137, 137))
+
+
+class PaperPendingTests(TestCase):
+    """Latest pending signals recorded; all-variant accounting."""
+
+    def test_baseline_accounting_counts_gap_through(self):
+        from .footprint_daily import simulate_variant, _variant_stats
+        row = {"entry": 100, "stop": 95, "target": 120, "close": 105,
+               "multi_poc": 98}
+        fut = [(i, 100, 103, 97, 102) for i in range(6)]
+        gap = [(0, 125, 126, 124, 125)]  # open beyond target
+        sims = [simulate_variant(row, fut, "baseline"),
+                simulate_variant(row, gap, "baseline"),
+                simulate_variant(row, [], "baseline"),
+                simulate_variant({"close": 105}, fut, "baseline")]
+        self.assertEqual([s["outcome"] for s in sims],
+                         ["timeout", "invalid_fill", "pending",
+                          "ineligible"])
+        stats = _variant_stats(sims)
+        self.assertEqual(stats["total_signals"],
+                         stats["eligible"] + stats["ineligible"])
+        self.assertEqual(stats["eligible"], stats["filled"]
+                         + stats["no_fill"] + stats["invalid_fill"]
+                         + stats["pending"])
+        self.assertEqual((stats["samples"], stats["pending"]), (1, 1))
+
+    def test_all_variants_pending_not_none(self):
+        from .footprint_daily import simulate_variant
+        row = {"entry": 100, "stop": 95, "target": 120, "close": 105,
+               "multi_poc": 98}
+        for variant in ("baseline", "poc_limit", "shorter_target",
+                        "cooldown"):
+            sim = simulate_variant(row, [], variant)
+            self.assertEqual(sim["outcome"], "pending", variant)
+            self.assertTrue(sim["eligible"], variant)
+
+    def test_pending_record_resolves_later(self):
+        from .footprint_daily import merge_paper_records
+        rec = {"symbol": "STC", "signal_date": "2026-12-29",
+               "variant": "baseline", "outcome": "pending",
+               "status": "pending", "return_pct": None,
+               "first_seen_as_of": "2026-12-29",
+               "last_seen_as_of": "2026-12-29"}
+        merged, new, _ = merge_paper_records({}, [rec])
+        self.assertEqual(new, 1)
+        resolved = dict(rec, outcome="timeout", status="resolved",
+                        return_pct=1.5, last_seen_as_of="2027-01-06")
+        merged, new, upd = merge_paper_records(merged, [resolved])
+        self.assertEqual((new, upd), (0, 1))
+        only = list(merged.values())[0]
+        self.assertEqual(only["status"], "resolved")
+        self.assertEqual(only["first_seen_as_of"], "2026-12-29")
+
+
+class DiagnosticsSegmentTests(SimpleTestCase):
+    """75-day diagnostics: segment stats + lead rule (positive,
+    n>=50, positive train AND test). No live rule change."""
+
+    def _rec(self, day, ret, **row):
+        base = {"decision": "Buy Setup", "score": 72,
+                "cum_delta_pct": 15.0, "positive_days": 7,
+                "main_days": 10, "volume_ratio": 1.2, "trades": 150,
+                "total_qty": 30000, "supertrend_trend": 1,
+                "supertrend_flip_days_ago": 3, "close": 100.0,
+                "fib_resistance": 110.0, "close_vs_multi_poc_pct": 1.0,
+                "days_used": 15, "symbol": "TEST"}
+        base.update(row)
+        sim = {"outcome": "timeout", "return_pct": ret}
+        return {"day": day, "row": base, "baseline": sim,
+                "poc_limit": sim, "regime": "up"}
+
+    def test_segment_stats_and_bands(self):
+        from market.footprint_daily import segment_signals
+        recs = [self._rec("2026-09-01", 2.0),
+                self._rec("2026-11-02", -1.0, score=88,
+                          decision="Strong Buy Setup")]
+        out = segment_signals(recs, {"TEST": "Hydro Power"})
+        dec = out["segments"]["decision"]
+        self.assertEqual(dec["Buy Setup"]["baseline"]["avg_pct"], 2.0)
+        self.assertEqual(
+            dec["Strong Buy Setup"]["baseline"]["win_pct"], 0.0)
+        self.assertIn("Hydro Power", out["segments"]["sector"])
+        self.assertIn("train Aug-Oct", out["segments"]["period"])
+        self.assertIn("test Nov-Dec", out["segments"]["period"])
+
+    def test_lead_requires_both_periods_positive(self):
+        from market.footprint_daily import segment_signals
+        # 60 samples positive overall but test period negative:
+        # must NOT be a lead (overfit / multiple-testing guard).
+        recs = ([self._rec("2026-09-01", 3.0) for _ in range(40)]
+                + [self._rec("2026-11-02", -1.0) for _ in range(20)])
+        out = segment_signals(recs, {})
+        self.assertEqual(out["leads"], [])
+        # Positive in both periods with enough samples: lead.
+        recs = ([self._rec("2026-09-01", 2.0) for _ in range(30)]
+                + [self._rec("2026-11-02", 1.0) for _ in range(30)])
+        out = segment_signals(recs, {})
+        self.assertTrue(any(l["segment"] == "decision"
+                            for l in out["leads"]))
+
+
+class DiagnosticsFastTests(TestCase):
+    """diagnose_footprint --days 75 speed fix: bulk history reuse,
+    one-pass classify/block, per-date progress, cached rerun."""
+
+    def test_fast_levels_block_matches_old_path(self):
+        from .charts import aggregate_footprint, classify_trades
+        from .footprint_daily import _fast_levels_block, detect_block
+        items = [(str(i), i, rate, qty, bb, sb) for i, (rate, qty, bb, sb)
+                 in enumerate([(100, 10000, 62, 100), (100, 10000, 62, 100),
+                               (101, 200, 1, 2), (99, 300, 3, 4),
+                               (102, 500, 1, 2)])]
+        levels, block = _fast_levels_block(items, day_open=99)
+        trades = [(float(it[2]), it[3]) for it in items]
+        self.assertEqual(levels, aggregate_footprint(trades, day_open=99))
+        contracts = [{"rate": float(it[2]), "qty": it[3], "buyer": it[4],
+                      "seller": it[5], "side": side}
+                     for it, (_r, _q, side)
+                     in zip(items, classify_trades(trades, day_open=99))]
+        self.assertEqual(block, detect_block(contracts))
+
+    def test_bulk_matches_analyze_day_and_reports_progress(self):
+        from .footprint_daily import analyze_day, analyze_days_bulk
+        company = Company.objects.create(
+            symbol="FAST", name="Fast Hydro", sector="Hydro Power")
+        buyer = Broker.objects.create(code="1", name="Buyer")
+        seller = Broker.objects.create(code="2", name="Seller")
+        days = [date(2026, 12, 21), date(2026, 12, 22),
+                date(2026, 12, 23)]
+        # One unique candle series: 30 history days + the 3 signal days.
+        # (Creating 30 history rows per signal day duplicated company+date
+        # for consecutive days and raised IntegrityError.)
+        for offset in range(30, -3, -1):
+            DailyPrice.objects.create(
+                company=company, date=days[0] - timedelta(days=offset),
+                open=Decimal(100), high=Decimal(106),
+                low=Decimal(99), close=Decimal(105),
+                volume=30000)
+        for n, day in enumerate(days):
+            rate = Decimal(100)
+            for i in range(30):
+                rate += Decimal("0.2")
+                FloorsheetContract.objects.create(
+                    company=company, date=day,
+                    contract_id=str(200000 + n * 1000 + i), buyer_broker=buyer,
+                    seller_broker=seller, quantity=200, rate=rate)
+        seen = []
+        bulk = analyze_days_bulk(
+            days, progress=lambda d, done, total, el:
+            seen.append((d, done, total)))
+        self.assertEqual(seen, [(days[0], 1, 3), (days[1], 2, 3),
+                                (days[2], 3, 3)])
+        for day in days:
+            old = analyze_day(day)[0]
+            new = bulk[day][0]
+            for key in ("symbol", "score", "decision", "delta",
+                        "cum_delta_pct" if "cum_delta_pct" in old else "delta_pct",
+                        "poc", "close", "volume_ratio", "entry",
+                        "stop", "target"):
+                self.assertEqual(new[key], old[key], f"{day} {key}")
+
+
+class InverseDiagnosticsTests(SimpleTestCase):
+    def _rec(self, day, decision, score, fwd5, **row_kw):
+        row = {"symbol": "AAA", "decision": decision, "score": score,
+               "close": 100.0, "total_qty": 60000, "trades": 250,
+               "supertrend_trend": 1, "supertrend_flip_days_ago": 9,
+               "close_vs_multi_poc_pct": 1.0, "cum_delta_pct": 10,
+               "volume_ratio": 1.0}
+        row.update(row_kw)
+        return {"day": day, "row": row,
+                "fwd": {1: fwd5, 3: fwd5, 5: fwd5, 10: fwd5},
+                "poc_limit": {"outcome": "timeout",
+                              "return_pct": fwd5}}
+
+    def test_forward_returns_net_of_cost(self):
+        from .footprint_daily import forward_returns
+        fut = [(None, 100, 101, 99, 101.0)] * 10
+        out = forward_returns(100.0, fut)
+        self.assertEqual(out[1], 0.4)   # +1% gross - 0.6% cost
+        self.assertIsNone(forward_returns(100.0, fut[:2])[5])
+
+    def test_inverse_lead_needs_train_and_test_positive(self):
+        from datetime import date as _date
+        from .footprint_daily import inverse_subsets
+        recs = ([self._rec(_date(2026, 9, 1), "Strong Avoid", 20, 2.0)
+                 for _ in range(60)]
+                + [self._rec(_date(2026, 11, 2), "Strong Avoid", 20, -1.0)
+                   for _ in range(60)])
+        _out, leads = inverse_subsets(recs)
+        self.assertEqual(leads, [])  # test period negative: no lead
+        recs2 = ([self._rec(_date(2026, 9, 1), "Strong Avoid", 20, 2.0)
+                  for _ in range(60)]
+                 + [self._rec(_date(2026, 11, 2), "Strong Avoid", 20, 1.0)
+                    for _ in range(60)])
+        _out2, leads2 = inverse_subsets(recs2)
+        self.assertTrue(any(l["subset"] == "Strong Avoid"
+                            for l in leads2))
+
+    def test_score_inversion_negative_correlation(self):
+        from datetime import date as _date
+        from .footprint_daily import score_inversion
+        recs = [self._rec(_date(2026, 9, 1), "Buy Setup", 90, -3.0)
+                for _ in range(20)] + [
+                self._rec(_date(2026, 9, 1), "Strong Avoid", 20, 3.0)
+                for _ in range(20)]
+        out = score_inversion(recs, 5)
+        self.assertLess(out["correlation"], -0.9)
+
+    def test_combo_stack_filters_down(self):
+        from datetime import date as _date
+        from .footprint_daily import combo_filters
+        good = [self._rec(_date(2026, 9, 1), "Buy Setup", 70, 1.0)
+                for _ in range(10)]
+        bad = [self._rec(_date(2026, 9, 1), "Buy Setup", 70, -1.0,
+                         total_qty=1000, trades=10)
+               for _ in range(10)]
+        out, _leads = combo_filters(good + bad)
+        self.assertEqual(
+            out["Buy+StrongBuy (poc_limit)"]["signals"], 20)
+        self.assertEqual(
+            out["+ close 0-2% above POC"]["signals"], 10)
+
+
+class ComboPaperTests(SimpleTestCase):
+    def _row(self, **kw):
+        row = {"symbol": "AAA", "decision": "Strong Buy Setup",
+               "close": 100.0, "entry": 99.0, "stop": 95.0,
+               "target": 110.0, "multi_poc": 98.0,
+               "total_qty": 60000, "trades": 250,
+               "supertrend_trend": 1, "supertrend_flip_days_ago": 9,
+               "close_vs_multi_poc_pct": 1.0}
+        row.update(kw); return row
+
+    def test_combo_lead_pass_and_fail(self):
+        from .footprint_daily import combo_check, simulate_variant
+        fut = [(None, 100, 101, 97, 100.0)] * 10
+        self.assertTrue(combo_check(self._row(), "combo_lead")[0])
+        sim = simulate_variant(self._row(), fut, "combo_lead")
+        self.assertEqual(sim["fill_status"], "filled")
+        # SNORL-type: qty 22,892 / 183 trades fails lead gate
+        snorl = self._row(total_qty=22892, trades=183)
+        ok, fails = combo_check(snorl, "combo_lead")
+        self.assertFalse(ok); self.assertEqual(len(fails), 2)
+        sim2 = simulate_variant(snorl, fut, "combo_lead")
+        self.assertEqual(sim2["outcome"], "ineligible")
+        self.assertFalse(sim2["eligible"])
+
+    def test_combo_full_extra_gates(self):
+        from .footprint_daily import combo_check
+        self.assertTrue(combo_check(self._row(), "combo_full")[0])
+        self.assertFalse(combo_check(
+            self._row(supertrend_flip_days_ago=1), "combo_full")[0])
+        self.assertFalse(combo_check(
+            self._row(close_vs_multi_poc_pct=4.0), "combo_full")[0])
+        # lead still passes when only full gates fail
+        self.assertTrue(combo_check(
+            self._row(supertrend_flip_days_ago=1), "combo_lead")[0])
+
+    def test_combo_pending_and_variants_listed(self):
+        from .footprint_daily import PAPER_VARIANTS, simulate_variant
+        self.assertIn("combo_lead", PAPER_VARIANTS)
+        self.assertIn("combo_full", PAPER_VARIANTS)
+        sim = simulate_variant(self._row(), [], "combo_full")
+        self.assertEqual(sim["outcome"], "pending")

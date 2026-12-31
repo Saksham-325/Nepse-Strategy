@@ -101,3 +101,25 @@ class FootprintDec22FixTests(FootprintBackfillTests):
         with self.assertRaises(CommandError):
             call_command("backfill_footprint", date="22-12-2026",
                          stdout=StringIO())
+
+
+class Footprint60DayTests(FootprintBackfillTests):
+    def test_prune_keeps_75_trading_days_not_60_calendar(self):
+        # 80 contract dates spread over >100 calendar days: a
+        # 60-calendar-day prune would delete most of a 60-trading-day
+        # backfill; trading-day prune keeps the newest 75 dates.
+        for i in range(80):
+            self._contract(self.latest - timedelta(days=i * 2))
+        deleted, cutoff = prune_old_contracts(keep_trading_days=75)
+        self.assertEqual(deleted, 5)
+        remaining = set(
+            FloorsheetContract.objects.values_list("date", flat=True))
+        self.assertEqual(len(remaining), 75)
+        self.assertIn(self.latest - timedelta(days=148), remaining)
+
+    def test_dry_run_saves_nothing(self):
+        out = StringIO()
+        call_command("backfill_footprint", days=60, dry_run=True,
+                     stdout=out)
+        self.assertIn("Dry run", out.getvalue())
+        self.assertEqual(FloorsheetContract.objects.count(), 0)

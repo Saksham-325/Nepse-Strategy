@@ -11,7 +11,9 @@ exists to backtest. See backtest_footprint() and the
 backtest_daily_footprint management command.
 """
 
+from bisect import bisect_left, bisect_right
 from datetime import timedelta
+import time
 
 from django.db.models import Max
 
@@ -910,6 +912,486 @@ def accuracy_summary():
     return {"contract_days": days, "note": note, "backtest": result}
 
 
+# --- Paper tracking variants (2026-12-30, Alex: do NOT tune live rules) ---
+# Baseline live rule stays fixed. Variants are tracked separately on
+# paper only until enough independent samples exist to judge them.
+PAPER_VARIANTS = ("baseline", "poc_limit", "shorter_target", "cooldown",
+                  "combo_lead", "combo_full")
+COOLDOWN_SESSIONS = 5
+POC_LIMIT_WAIT_SESSIONS = 5
+
+
+def _simulate_from_fill(fill, stop, target, future_ohlc, start=0,
+                        max_sessions=10):
+    if not future_ohlc or fill <= stop or fill >= target:
+        return None
+    early = False
+    window = future_ohlc[start:start + max_sessions]
+    for i, (d, o, h, l, c) in enumerate(window):
+        if i < DEMAT_SESSIONS:
+            if h >= target:
+                early = True
+            continue
+        if l <= stop:
+            return {"fill": fill, "exit": stop, "outcome": "stop",
+                    "sessions": i + 1, "early_target_touch": early,
+                    "return_pct": (stop - fill) / fill * 100 - TRADE_COST_PCT}
+        if h >= target:
+            return {"fill": fill, "exit": target, "outcome": "target",
+                    "sessions": i + 1, "early_target_touch": early,
+                    "return_pct": (target - fill) / fill * 100 - TRADE_COST_PCT}
+    if not window:
+        return None
+    last = window[-1][4]
+    return {"fill": fill, "exit": last, "outcome": "timeout",
+            "sessions": len(window), "early_target_touch": early,
+            "return_pct": (last - fill) / fill * 100 - TRADE_COST_PCT}
+
+
+def _accounting(outcome, eligible, reason=None, **extra):
+    return {"outcome": outcome, "fill_status": outcome,
+            "eligible": eligible, "return_pct": None, "fill": None,
+            "reason": reason, **extra}
+
+
+def combo_check(row, variant):
+    """Inverse-diag combo gates (2026-12-30, 75d): POC-limit entry
+    only counts when liquidity is real. combo_lead = qty>=50k and
+    trades>=200 (n=105, avg +0.44%, PF 1.27, train +0.57 test
+    +0.11). combo_full adds SuperTrend green 6d+ and close 0-2%
+    above multi-POC (n=47, avg +0.86%, test n=9 small). Paper only;
+    live decision/score unchanged. Returns (passes, fail_reasons)."""
+    fails = []
+    if (row.get("total_qty") or 0) < 50000:
+        fails.append(f"qty {row.get('total_qty') or 0:,} < 50,000")
+    if (row.get("trades") or 0) < 200:
+        fails.append(f"trades {row.get('trades') or 0} < 200")
+    if variant == "combo_full":
+        if not (row.get("supertrend_trend") == 1
+                and (row.get("supertrend_flip_days_ago") or 0) >= 6):
+            fails.append("SuperTrend not green 6d+")
+        cvp = row.get("close_vs_multi_poc_pct")
+        if cvp is None or not (0 <= cvp <= 2):
+            fails.append(f"close vs POC {cvp}% not in 0-2%")
+    return (not fails), fails
+
+
+def simulate_variant(row, future_ohlc, variant):
+    """Paper-only variant simulation; live entry/stop/target unchanged.
+
+    Every variant returns an accounting dict (never None) so reports
+    reconcile: total == eligible + ineligible and
+    eligible == filled + no_fill + invalid_fill + pending.
+    Pending = valid signal with no future sessions yet (e.g. latest
+    day SNORL/STC); it resolves on later runs. Gap-through fills
+    (next open at/beyond stop or target) are invalid_fill, counted
+    instead of silently dropped (baseline 153 signals / 151 samples
+    previously hid 2 such cases as no_fill=0).
+    """
+    entry, stop, target = row.get("entry"), row.get("stop"), row.get("target")
+    if variant in ("combo_lead", "combo_full"):
+        passes, fails = combo_check(row, variant)
+        if not passes:
+            return _accounting("ineligible", False,
+                               "combo gate fail: " + "; ".join(fails))
+        sim = simulate_variant(row, future_ohlc, "poc_limit")
+        return dict(sim, combo=variant)
+    if variant == "poc_limit":
+        limit = row.get("multi_poc") or row.get("poc_15d") or row.get("poc")
+        if not entry or not stop or not target or not limit \
+                or limit >= (row.get("close") or limit):
+            return _accounting("ineligible", False,
+                               "no POC limit below signal close / no plan",
+                               limit=limit)
+        if not future_ohlc:
+            return _accounting("pending", True,
+                               "no future sessions yet", limit=limit)
+        for i, (d, o, h, l, c) in enumerate(
+                future_ohlc[:POC_LIMIT_WAIT_SESSIONS]):
+            if l <= limit:
+                fill = min(o, limit) if o < limit else limit
+                sim = _simulate_from_fill(fill, stop, target,
+                                          future_ohlc, start=i)
+                if sim is None:
+                    return _accounting(
+                        "invalid_fill", True,
+                        "touched limit but fill outside stop-target range",
+                        fill=fill, limit=limit)
+                return dict(sim, eligible=True, fill_status="filled",
+                            limit=limit)
+        return _accounting("no_fill", True, limit=limit)
+    if not entry or not stop or not target:
+        return _accounting("ineligible", False, "no entry/stop/target plan")
+    if not future_ohlc:
+        return _accounting("pending", True, "no future sessions yet")
+    if variant in ("baseline", "cooldown"):
+        sim = simulate_trade(entry, stop, target, future_ohlc)
+        if sim is None:
+            return _accounting(
+                "invalid_fill", True,
+                "next open at/beyond stop or target - no valid fill",
+                fill=future_ohlc[0][1])
+        return dict(sim, eligible=True, fill_status="filled",
+                    fill=future_ohlc[0][1])
+    if variant == "shorter_target":
+        fill = future_ohlc[0][1]
+        short_target = fill + (target - fill) * 0.5
+        sim = _simulate_from_fill(fill, stop, short_target, future_ohlc)
+        if sim is None:
+            return _accounting(
+                "invalid_fill", True,
+                "next open at/beyond stop or shorter target",
+                fill=fill)
+        return dict(sim, eligible=True, fill_status="filled")
+    raise ValueError(variant)
+
+
+def apply_cooldown(signals, cooldown_sessions=COOLDOWN_SESSIONS,
+                   trading_sessions=None):
+    """Keep first signal per symbol; skip repeats within the next
+    ``cooldown_sessions`` actual market sessions.
+
+    ``trading_sessions`` is the sorted trading calendar (distinct
+    DailyPrice dates). Session distance is measured on that calendar,
+    not on signal dates or calendar days: a repeat 10 calendar days
+    later but only 3 market sessions later is still cooled down, and
+    a repeat on the next signal date after a long market gap is not.
+    Without a calendar it falls back to signal-date order (callers
+    must label that honestly)."""
+    import bisect
+    calendar = sorted(set(trading_sessions)) if trading_sessions else None
+    cal_index = {d: i for i, d in enumerate(calendar)} if calendar else {}
+
+    def session_pos(day, fallback):
+        if not calendar:
+            return fallback
+        if day in cal_index:
+            return cal_index[day]
+        return bisect.bisect_left(calendar, day)
+
+    kept, last_seen, signal_index = [], {}, {}
+    for day, row in sorted(signals, key=lambda x: x[0]):
+        if day not in signal_index:
+            signal_index[day] = len(signal_index)
+        idx = session_pos(day, signal_index[day])
+        prev = last_seen.get(row["symbol"])
+        if prev is not None and idx - prev <= cooldown_sessions:
+            continue
+        last_seen[row["symbol"]] = idx
+        kept.append((day, row))
+    return kept
+
+
+def classify_regime(index_closes, signal_day):
+    """Up/down from official NEPSE index 5-session return; honest
+    'unknown' when official index data is missing for that day."""
+    past = [(d, c) for d, c in sorted(index_closes) if d <= signal_day]
+    if len(past) < 6:
+        return "unknown"
+    ret = (past[-1][1] - past[-6][1]) / past[-6][1] * 100
+    return "up" if ret > 0 else "down" if ret < 0 else "flat"
+
+
+def _official_index_closes():
+    """Official NEPSE index closes from IndexDailyPrice if present."""
+    try:
+        from .models import IndexDailyPrice
+    except Exception:
+        return [], "IndexDailyPrice model not present"
+    try:
+        rows = list(IndexDailyPrice.objects.filter(
+            slug__in=("nepse", "nepse-index", "index"))
+            .order_by("date").values_list("date", "close"))
+        if not rows:
+            rows = list(IndexDailyPrice.objects.filter(
+                slug__icontains="nepse").order_by("date")
+                .values_list("date", "close"))
+    except Exception as exc:
+        return [], f"official index query failed: {exc}"
+    if not rows:
+        return [], "no official NEPSE index rows stored"
+    return [(d, float(c)) for d, c in rows], None
+
+
+def _variant_stats(sims):
+    filled = [s for s in sims if s and s.get("return_pct") is not None]
+    counts = {
+        "total_signals": len(sims),
+        "eligible": sum(1 for s in sims if s and s.get("eligible")),
+        "filled": len(filled),
+        "no_fill": sum(1 for s in sims if s and s.get("outcome") == "no_fill"),
+        "invalid_fill": sum(1 for s in sims
+                            if s and s.get("outcome") == "invalid_fill"),
+        "ineligible": sum(1 for s in sims
+                          if s and s.get("outcome") == "ineligible"),
+        "pending": sum(1 for s in sims
+                       if s and s.get("outcome") == "pending"),
+    }
+    # Accounting invariant for every variant: nothing silently dropped.
+    assert counts["total_signals"] == (counts["eligible"]
+                                        + counts["ineligible"]), counts
+    assert counts["eligible"] == (counts["filled"] + counts["no_fill"]
+                                   + counts["invalid_fill"]
+                                   + counts["pending"]), counts
+    if not filled:
+        return {"samples": 0, "win_rate": None, "avg_pct": None,
+                "target_hits": 0, "stop_hits": 0, "timeouts": 0, **counts}
+    rets = [s["return_pct"] for s in filled]
+    return {"samples": len(filled),
+            "win_rate": round(sum(1 for r in rets if r > 0) / len(rets) * 100, 1),
+            "avg_pct": round(sum(rets) / len(rets), 2),
+            "target_hits": sum(1 for s in filled if s["outcome"] == "target"),
+            "stop_hits": sum(1 for s in filled if s["outcome"] == "stop"),
+            "timeouts": sum(1 for s in filled if s["outcome"] == "timeout"),
+            **counts}
+
+
+def merge_paper_records(existing, new_records):
+    """Durable per-signal records keyed symbol|signal_date|variant.
+
+    Idempotent: rerunning with the same data changes nothing.
+    Later runs update the outcome fields of the same key (signal
+    matures) while preserving first_seen_as_of. Returns
+    (merged, new_count, updated_count)."""
+    merged = dict(existing or {})
+    new_count = updated_count = 0
+    for rec in new_records:
+        key = (f"{rec['symbol']}|{rec['signal_date']}|{rec['variant']}")
+        old = merged.get(key)
+        if old is None:
+            merged[key] = dict(rec)
+            new_count += 1
+        else:
+            updated = dict(old, **rec)
+            updated["first_seen_as_of"] = old.get(
+                "first_seen_as_of", rec.get("first_seen_as_of"))
+            if updated != old:
+                merged[key] = updated
+                updated_count += 1
+    return merged, new_count, updated_count
+
+
+def _paper_warning(baseline):
+    """Dynamic warning from the computed baseline, never hard-coded."""
+    samples = baseline.get("samples") or 0
+    if not samples:
+        return ("Paper only. Live rules fixed, not tuned. No usable "
+                "baseline samples yet - do not trade real money on "
+                "these signals.")
+    verdict = ("negative" if (baseline.get("avg_pct") or 0) < 0
+               else "not yet validated")
+    return (f"Paper only. Live rules fixed, not tuned. Current "
+            f"baseline: {samples} samples, win "
+            f"{baseline.get('win_rate')}%, avg "
+            f"{baseline.get('avg_pct')}% after costs/demat - "
+            f"{verdict}; do not trade real money on these signals "
+            f"until enough independent samples validate them.")
+
+
+def _regime_caution(signals, samples):
+    if signals < 30 or samples < 30:
+        return (f"small sample (signals={signals}, samples={samples}) "
+                f"- do not conclude a regime filter helps or hurts")
+    return None
+
+
+def paper_tracking_report(max_days=30):
+    """Paper-only variant comparison. Live rules are NOT tuned here."""
+    dates = contract_dates(limit=max_days + 1)
+    cache = {day: analyze_day(day) for day in dates}
+    signals = []
+    # Include the latest contract day: its signals have no future
+    # sessions yet and are recorded as pending (e.g. 2026-12-29
+    # SNORL/STC Strong Buy), resolving on later runs. Previously
+    # dates[1:] excluded the latest day, so pending signals never
+    # entered per-signal history.
+    for day in dates:
+        hist = sorted(d for d in dates if d <= day)[-15:]
+        per_symbol = {}
+        for d in hist:
+            for row in cache[d]:
+                per_symbol.setdefault(row["symbol"], []).append(row)
+        latest = {r["symbol"] for r in cache[day]}
+        for symbol, rows_hist in per_symbol.items():
+            if symbol in latest and len(rows_hist) >= 3:
+                combined = combine_multi_day(rows_hist)
+                if combined["decision"] in ("Buy Setup", "Strong Buy Setup") \
+                        and combined.get("close"):
+                    signals.append((day, combined))
+    index_closes, index_note = _official_index_closes()
+    symbols = {r["symbol"] for _, r in signals}
+    future = {}
+    if signals:
+        qs = (DailyPrice.objects.filter(
+            company__symbol__in=symbols,
+            date__gt=min(d for d, _ in signals))
+            .order_by("company__symbol", "date")
+            .values_list("company__symbol", "date", "open", "high",
+                         "low", "close"))
+        for symbol, date, o, h, l, c in qs.iterator(chunk_size=5000):
+            future.setdefault(symbol, []).append(
+                (date, float(o), float(h), float(l), float(c)))
+
+    def sims_for(sig_list, variant):
+        return [simulate_variant(
+            row, [x for x in future.get(row["symbol"], []) if x[0] > day],
+            variant) for day, row in sig_list]
+
+    # Actual market-session calendar from stored DailyPrice dates.
+    trading_sessions = []
+    if signals:
+        trading_sessions = list(DailyPrice.objects.filter(
+            date__gte=min(d for d, _ in signals),
+            date__lte=max(d for d, _ in signals))
+            .values_list("date", flat=True).distinct().order_by("date"))
+    cooldown_calendar = ("market_sessions" if trading_sessions
+                         else "signal_dates_fallback")
+    variant_sims = {v: sims_for(signals, v)
+                    for v in ("baseline", "poc_limit", "shorter_target",
+                              "combo_lead", "combo_full")}
+    variants = {v: _variant_stats(sims) for v, sims in variant_sims.items()}
+    cooldown_signals = apply_cooldown(
+        signals, trading_sessions=trading_sessions or None)
+    cooldown_keys = {(d, r["symbol"]) for d, r in cooldown_signals}
+    variant_sims["cooldown"] = [
+        simulate_variant(row, [x for x in future.get(row["symbol"], [])
+                               if x[0] > day], "cooldown")
+        if (day, row["symbol"]) in cooldown_keys else
+        {"outcome": "skipped_cooldown", "return_pct": None, "fill": None}
+        for day, row in signals]
+    variants["cooldown"] = _variant_stats(
+        [sim for sim, (day, row) in zip(variant_sims["cooldown"], signals)
+         if (day, row["symbol"]) in cooldown_keys])
+    variants["cooldown"]["signals_kept"] = len(cooldown_signals)
+    variants["cooldown"]["signals_skipped"] = len(signals) - len(cooldown_signals)
+    variants["cooldown"]["calendar"] = cooldown_calendar
+    variants["cooldown"]["cooldown_sessions"] = COOLDOWN_SESSIONS
+    regime = {}
+    for name in ("up", "down", "flat", "unknown"):
+        subset = [(d, r) for d, r in signals
+                  if classify_regime(index_closes, d) == name]
+        stats = _variant_stats(sims_for(subset, "baseline"))
+        regime[name] = {"signals": len(subset), "baseline": stats,
+                        "caution": _regime_caution(len(subset),
+                                                   stats["samples"])}
+    # Current Strong Buy paper entries (e.g. SNORL/STC 2026-12-29).
+    current = []
+    if dates:
+        latest_day = max(dates)
+        hist = sorted(d for d in dates if d <= latest_day)[-15:]
+        per_symbol = {}
+        for d in hist:
+            for row in cache[d]:
+                per_symbol.setdefault(row["symbol"], []).append(row)
+        for symbol, rows_hist in per_symbol.items():
+            if len(rows_hist) >= 3:
+                combined = combine_multi_day(rows_hist)
+                if combined["decision"] == "Strong Buy Setup":
+                    current.append({
+                        "symbol": symbol, "signal_date": str(latest_day),
+                        "close": combined.get("close"),
+                        "entry": combined.get("entry"),
+                        "stop": combined.get("stop"),
+                        "target": combined.get("target"),
+                        "multi_poc": combined.get("multi_poc"),
+                        "score": combined.get("score"),
+                        "total_qty": combined.get("total_qty"),
+                        "trades": combined.get("trades"),
+                        "combo_lead": combo_check(combined, "combo_lead")[0],
+                        "combo_full": combo_check(combined, "combo_full")[0],
+                        "combo_fail": combo_check(combined, "combo_lead")[1],
+                        "status": "paper_only_no_future_data_yet"})
+    combo_current = []
+    if dates:
+        latest_day = max(dates)
+        hist = sorted(d for d in dates if d <= latest_day)[-15:]
+        per_symbol = {}
+        for d in hist:
+            for row in cache[d]:
+                per_symbol.setdefault(row["symbol"], []).append(row)
+        for symbol, rows_hist in per_symbol.items():
+            if len(rows_hist) >= 3:
+                combined = combine_multi_day(rows_hist)
+                if combined["decision"] in ("Buy Setup", "Strong Buy Setup"):
+                    lead_ok, lead_fails = combo_check(combined, "combo_lead")
+                    full_ok, _ = combo_check(combined, "combo_full")
+                    if lead_ok:
+                        combo_current.append({
+                            "symbol": symbol,
+                            "signal_date": str(latest_day),
+                            "decision": combined["decision"],
+                            "close": combined.get("close"),
+                            "multi_poc": combined.get("multi_poc"),
+                            "score": combined.get("score"),
+                            "total_qty": combined.get("total_qty"),
+                            "trades": combined.get("trades"),
+                            "combo_lead": True, "combo_full": full_ok})
+    # Durable per-signal records (symbol|signal_date|variant), merged
+    # into a dedicated snapshot so each signal and its later outcome
+    # survive reruns; the summary snapshot stays a rolling view.
+    as_of = str(max(dates)) if dates else None
+    new_records = []
+    for variant in PAPER_VARIANTS:
+        for (day, row), sim in zip(signals, variant_sims[variant]):
+            sim = sim or {"outcome": "pending", "return_pct": None,
+                          "fill": None}
+            new_records.append({
+                "symbol": row["symbol"], "signal_date": str(day),
+                "variant": variant, "decision": row.get("decision"),
+                "score": row.get("score"), "close": row.get("close"),
+                "entry": row.get("entry"), "stop": row.get("stop"),
+                "target": row.get("target"),
+                "multi_poc": row.get("multi_poc"),
+                "regime": classify_regime(index_closes, day),
+                "outcome": sim.get("outcome"),
+                "status": ("pending" if sim.get("outcome") == "pending"
+                           else "resolved"),
+                "fill_status": sim.get("fill_status"),
+                "eligible": sim.get("eligible"),
+                "fill": sim.get("fill"), "exit": sim.get("exit"),
+                "return_pct": (round(sim["return_pct"], 4)
+                               if sim.get("return_pct") is not None else None),
+                "sessions": sim.get("sessions"),
+                "first_seen_as_of": as_of, "last_seen_as_of": as_of})
+    records_total = records_new = records_updated = 0
+    records_saved = False
+    try:
+        snap = PrecomputedSnapshot.objects.filter(
+            key="daily-footprint-paper-records-v1").first()
+        existing = ((snap.payload or {}).get("records", {})
+                    if snap else {})
+        merged, records_new, records_updated = merge_paper_records(
+            existing, new_records)
+        records_total = len(merged)
+        PrecomputedSnapshot.objects.update_or_create(
+            key="daily-footprint-paper-records-v1",
+            defaults={"fingerprint": "paper-records-v1",
+                      "payload": {"records": merged, "as_of": as_of}})
+        records_saved = True
+    except Exception:
+        pass
+    report = {"contract_days": len(dates), "signals": len(signals),
+              "unique_symbols": len(symbols), "variants": variants,
+              "regime": regime, "index_note": index_note,
+              "cooldown_calendar": cooldown_calendar,
+              "records": {"total": records_total, "new": records_new,
+                          "updated": records_updated,
+                          "saved": records_saved,
+                          "key": "daily-footprint-paper-records-v1"},
+              "combo_current_candidates": sorted(
+                  combo_current, key=lambda r: r["symbol"]),
+              "current_strong_buy_paper": sorted(
+                  current, key=lambda r: r["symbol"]),
+              "note": _paper_warning(variants["baseline"])}
+    try:
+        PrecomputedSnapshot.objects.update_or_create(
+            key="daily-footprint-paper-v1",
+            defaults={"fingerprint": "paper-v1", "payload": report})
+    except Exception:
+        pass
+    return report
+
+
 def detect_selling_exhaustion(day_rows, cum_delta_pct, delta_trend,
                               poc_migration_pct, buy_abs_days):
     """Selling-exhaustion reversal candidate (lesson 2026-12-29:
@@ -1311,3 +1793,683 @@ def get_snapshot():
     if row and row.fingerprint == fingerprint:
         return row.payload
     return refresh_snapshot()
+
+
+# ------------------------------------------------------------------
+# Diagnostics (2026-12-30): segment 75-day signals to find WHERE the
+# loss comes from. Read-only analysis; live rules are NOT changed.
+# Baseline avg was -1.24% (1249 samples) and poc_limit -0.27%, so
+# the question is whether any subset is positive after costs with
+# enough samples -- and whether it survives out-of-sample
+# (train Aug-Oct vs test Nov-Dec). With ~60 segments tested, some
+# will look positive by chance (multiple testing): a subset only
+# counts as a lead if samples >= 50 AND it is positive in BOTH
+# train and test. Anything else is noise until paper-confirmed.
+# ------------------------------------------------------------------
+
+def _seg_stats(records):
+    """records: list of sim dicts (baseline or poc_limit)."""
+    filled = [s for s in records
+              if s and s.get("return_pct") is not None]
+    rets = [s["return_pct"] for s in filled]
+    wins = [r for r in rets if r > 0]
+    losses = [r for r in rets if r <= 0]
+    gross_win = sum(wins)
+    gross_loss = abs(sum(losses))
+    return {
+        "signals": len(records), "samples": len(filled),
+        "win_pct": round(len(wins) / len(rets) * 100, 1) if rets else None,
+        "avg_pct": round(sum(rets) / len(rets), 2) if rets else None,
+        "profit_factor": (round(gross_win / gross_loss, 2)
+                          if gross_loss else None),
+        "target": sum(1 for s in filled if s.get("outcome") == "target"),
+        "stop": sum(1 for s in filled if s.get("outcome") == "stop"),
+        "timeout": sum(1 for s in filled if s.get("outcome") == "timeout"),
+    }
+
+
+def _band(value, cuts, labels, unknown="unknown"):
+    if value is None:
+        return unknown
+    for cut, label in zip(cuts, labels):
+        if value < cut:
+            return label
+    return labels[-1]
+
+
+def _segment_key(name, day, row, sector_map, regime_name):
+    if name == "decision":
+        return row.get("decision") or "unknown"
+    if name == "score":
+        return _band(row.get("score"), [70, 75, 80, 85],
+                     ["<70", "70-74", "75-79", "80-84", "85+"])
+    if name == "cum_delta_pct":
+        return _band(row.get("cum_delta_pct"), [0, 10, 20, 40],
+                     ["<0", "0-10", "10-20", "20-40", "40+"])
+    if name == "buying_days":
+        pos, main = row.get("positive_days"), row.get("main_days") or 10
+        if pos is None:
+            return "unknown"
+        ratio = pos / main if main else 0
+        return _band(ratio, [0.55, 0.65, 0.75, 0.85],
+                     ["<=5/10", "6/10", "7/10", "8/10", "9-10/10"])
+    if name == "volume_ratio":
+        return _band(row.get("volume_ratio"), [0.5, 1.0, 1.5, 2.5],
+                     ["<0.5x", "0.5-1x", "1-1.5x", "1.5-2.5x", "2.5x+"])
+    if name == "trades":
+        return _band(row.get("trades"), [50, 100, 200],
+                     ["<50", "50-99", "100-199", "200+"])
+    if name == "qty":
+        return _band(row.get("total_qty"), [5000, 20000, 50000],
+                     ["<5k", "5-20k", "20-50k", "50k+"])
+    if name == "supertrend":
+        if row.get("supertrend_trend") != 1:
+            return "red/unknown"
+        return _band(row.get("supertrend_flip_days_ago"), [2, 4, 6],
+                     ["flip 0-1d", "flip 2-3d", "flip 4-5d",
+                      "green 6d+"], unknown="green age unknown")
+    if name == "fibonacci":
+        close, res = row.get("close"), row.get("fib_resistance")
+        if not close or not res:
+            return "unknown"
+        dist = (res - close) / close * 100
+        if dist < 0:
+            return "above resistance"
+        return _band(dist, [2, 5], ["within 2% below res",
+                                    "2-5% below res", ">5% below res"])
+    if name == "close_vs_poc":
+        return _band(row.get("close_vs_multi_poc_pct"), [0, 2, 5],
+                     ["below POC", "0-2% above POC",
+                      "2-5% above POC", ">5% above POC"])
+    if name == "sector":
+        return sector_map.get(row.get("symbol")) or "unknown"
+    if name == "month":
+        return str(day)[:7]
+    if name == "period":
+        return "train Aug-Oct" if str(day)[:7] <= "2026-10" \
+            else "test Nov-Dec"
+    if name == "days_used":
+        return "15/15" if (row.get("days_used") or 0) >= 15 else "<15"
+    if name == "regime":
+        return regime_name
+    return "unknown"
+
+
+SEGMENT_NAMES = ("decision", "score", "cum_delta_pct", "buying_days",
+                 "volume_ratio", "trades", "qty", "supertrend",
+                 "fibonacci", "close_vs_poc", "sector", "month",
+                 "period", "days_used", "regime")
+
+
+def segment_signals(records, sector_map=None):
+    """records: list of dicts {day,row,baseline,poc_limit,regime}.
+    Returns {segment_name: {label: {baseline: stats, poc_limit: stats,
+    train: stats, test: stats}}} plus positive-subset leads."""
+    sector_map = sector_map or {}
+    out = {}
+    leads = []
+    for name in SEGMENT_NAMES:
+        groups = {}
+        for rec in records:
+            label = _segment_key(name, rec["day"], rec["row"],
+                                 sector_map, rec.get("regime"))
+            groups.setdefault(label, []).append(rec)
+        out[name] = {}
+        for label, recs in sorted(groups.items()):
+            base = _seg_stats([r["baseline"] for r in recs])
+            poc = _seg_stats([r["poc_limit"] for r in recs])
+            train = _seg_stats([r["baseline"] for r in recs
+                                if str(r["day"])[:7] <= "2026-10"])
+            test = _seg_stats([r["baseline"] for r in recs
+                               if str(r["day"])[:7] > "2026-10"])
+            out[name][label] = {"baseline": base, "poc_limit": poc,
+                                "train": train, "test": test}
+            # Lead = positive after costs, enough samples, and
+            # positive in BOTH train and test (out-of-sample).
+            if (base["avg_pct"] is not None and base["avg_pct"] > 0
+                    and base["samples"] >= 50
+                    and (train["avg_pct"] or -1) > 0
+                    and (test["avg_pct"] or -1) > 0
+                    and train["samples"] >= 20
+                    and test["samples"] >= 20):
+                leads.append({"segment": name, "label": label,
+                              "baseline": base, "train": train,
+                              "test": test})
+    return {"segments": out, "leads": leads,
+            "segments_tested": sum(len(v) for v in out.values())}
+
+
+def _contract_sort_key(item):
+    cid = str(item[0] or "").strip()
+    if cid.isdigit():
+        return (0, int(cid), item[1])
+    digits = "".join(ch for ch in cid if ch.isdigit())
+    return (0, int(digits), item[1]) if digits else (1, 0, -item[1])
+
+
+def _fast_levels_block(items, day_open=None):
+    """One pass over chronological contracts: tick-rule levels + block.
+
+    Equivalent to aggregate_footprint(classify_trades(...)) +
+    detect_block(...), without building a dict per contract or
+    classifying twice (the old diagnostics path did both, per stock,
+    per day, over ~3.4M contracts).
+    items: [(contract_id, row_id, rate, qty, buyer_id, seller_id)]
+    """
+    levels = {}
+    clusters = {}
+    total = 0
+    prev_rate = None
+    side = "buying"
+    open_rate = float(day_open) if day_open is not None else None
+    for _cid, _rid, rate, qty, bb, sb in items:
+        rate = float(rate); qty = int(qty); total += qty
+        if prev_rate is None:
+            if open_rate is not None:
+                side = "buying" if rate >= open_rate else "selling"
+        elif rate > prev_rate:
+            side = "buying"
+        elif rate < prev_rate:
+            side = "selling"
+        prev_rate = rate
+        level = levels.get(rate)
+        if level is None:
+            level = levels[rate] = {"rate": rate, "selling_qty": 0,
+                                    "buying_qty": 0, "trades": 0}
+        level[side + "_qty"] += qty
+        level["trades"] += 1
+        key = (rate, bb, sb)
+        cl = clusters.get(key)
+        if cl is None:
+            cl = clusters[key] = [0, 0, 0, True]  # qty, delta, n, round
+        cl[0] += qty
+        cl[1] += qty if side == "buying" else -qty
+        cl[2] += 1
+        if qty % 500:
+            cl[3] = False
+    rows = [levels[rate] for rate in sorted(levels, reverse=True)]
+    for row in rows:
+        row["total_qty"] = row["selling_qty"] + row["buying_qty"]
+    block = None
+    if total and clusters:
+        (rate, bb, sb), cl = max(clusters.items(), key=lambda kv: kv[1][0])
+        share = cl[0] / total * 100
+        if share >= 25:
+            block = {"share_pct": round(share, 1), "qty": cl[0],
+                     "rate": rate, "buyer": bb, "seller": sb,
+                     "block_delta": cl[1], "contracts": cl[2],
+                     "round_qty": cl[3], "day_qty": total}
+    return rows, block
+
+
+def analyze_days_bulk(dates, progress=None):
+    """analyze_day() for many dates, without recomputing history.
+
+    Old path: for each of ~76 dates it re-queried 365 days of candles
+    for ~281 stocks and recomputed SuperTrend + Fibonacci from
+    scratch -- 76x the same work, no progress output, so
+    diagnose_footprint --days 75 appeared hung.
+    Bulk path: companies + candle history loaded ONCE, SuperTrend
+    computed once per company over the full series and indexed by
+    date, Fibonacci sliced from the same series (exact last-180),
+    volume/resistance windows sliced by bisect, contracts classified
+    in one pass per stock-day. progress(day, done, total, elapsed)
+    is called after each date.
+    Returns {day: [rows]} with the same row shape as analyze_day.
+    """
+    dates = sorted(set(dates))
+    if not dates:
+        return {}
+    started = time.monotonic()
+    companies = _ordinary_companies()
+    # Candle history once: 365d before earliest signal day to latest.
+    hist = {}          # cid -> [(date,o,h,l,c,vol), ...] ascending
+    rows = (DailyPrice.objects.filter(
+                company_id__in=companies,
+                date__gte=dates[0] - timedelta(days=365),
+                date__lte=dates[-1])
+            .order_by("company_id", "date")
+            .values_list("company_id", "date", "open", "high", "low",
+                         "close", "volume"))
+    for cid, d, o, h, l, c, v in rows.iterator(chunk_size=10000):
+        hist.setdefault(cid, []).append(
+            (d, float(o), float(h), float(l), float(c), int(v or 0)))
+    # SuperTrend once per company; index value by candle position.
+    st_values = {}
+    candle_dicts = {}
+    for cid, candles in hist.items():
+        dicts = [{"high": h, "low": l, "close": c}
+                 for _d, _o, h, l, c, _v in candles]
+        candle_dicts[cid] = dicts
+        st_values[cid] = supertrend(dicts, period=10, factor=2.0)
+    date_index = {cid: [c[0] for c in candles]
+                  for cid, candles in hist.items()}
+
+    out = {}
+    for done, day in enumerate(dates, 1):
+        raw = {}
+        contracts = (FloorsheetContract.objects.filter(
+                        date=day, rate__isnull=False,
+                        company_id__in=companies)
+                     .values_list("company_id", "rate", "quantity",
+                                  "contract_id", "id",
+                                  "buyer_broker_id", "seller_broker_id"))
+        for cid, rate, qty, contract_id, row_id, bb, sb in \
+                contracts.iterator(chunk_size=10000):
+            raw.setdefault(cid, []).append(
+                (contract_id, row_id, rate, qty, bb, sb))
+        results = []
+        for cid, items in raw.items():
+            company = companies.get(cid)
+            if not company:
+                continue
+            items.sort(key=_contract_sort_key)
+            candles = hist.get(cid, [])
+            idx_dates = date_index.get(cid, [])
+            pos = bisect_right(idx_dates, day) - 1  # last candle <= day
+            price = candles[pos] if pos >= 0 else None
+            if price and price[0] < day - timedelta(days=60):
+                price = None  # same 60-day fallback window as analyze_day
+            candle = None
+            if price:
+                candle = {"open": price[1], "high": price[2],
+                          "low": price[3], "close": price[4],
+                          "volume": price[5]}
+            exact = bool(price and price[0] == day)
+            # Volume average: last 20 sessions before day, within 45d.
+            lo = bisect_left(idx_dates, day - timedelta(days=45))
+            hi = bisect_left(idx_dates, day)
+            past = [c[5] for c in candles[lo:hi]][-20:]
+            volume_ratio = None
+            if past and sum(past) > 0:
+                today_volume = (candle["volume"] if exact
+                                else sum(int(it[3]) for it in items))
+                if today_volume:
+                    volume_ratio = today_volume / (sum(past) / len(past))
+            coverage = None
+            if exact and candle and candle["volume"]:
+                coverage = (sum(int(it[3]) for it in items)
+                            / candle["volume"] * 100)
+            highs = [c[2] for c in candles[lo:hi] if c[2]]
+            resistance = max(highs[-60:]) if highs else None
+            # SuperTrend as of day: last candle <= day, but only when
+            # that candle is inside the 365d window analyze_day used.
+            st_trend = st_value = st_flip = None
+            if pos >= 0 and idx_dates[pos] >= day - timedelta(days=365):
+                values = st_values.get(cid, [])
+                last = values[pos] if pos < len(values) else None
+                if last:
+                    st_trend, st_value = last["trend"], last["value"]
+                    if st_trend == 1:
+                        for i in range(pos, 0, -1):
+                            cur, prev = values[i], values[i - 1]
+                            if cur and prev and cur["trend"] == 1 \
+                                    and prev["trend"] == -1:
+                                st_flip = pos - i
+                                break
+            fib = None
+            if pos >= 0:
+                lo365 = bisect_left(idx_dates,
+                                    day - timedelta(days=365))
+                fib = fibonacci_retracement(
+                    candle_dicts[cid][lo365:pos + 1])
+            levels, block = _fast_levels_block(
+                items, day_open=price[1] if price else None)
+            row = analyze_stock(
+                levels, candle, volume_ratio, coverage_pct=coverage,
+                block=block, resistance=resistance,
+                supertrend_trend=st_trend, supertrend_value=st_value,
+                supertrend_flip_days_ago=st_flip, fibonacci=fib,
+                candle_exact=exact)
+            if price and not exact:
+                row["reasons"].append(
+                    f"No candle stored on {day.isoformat()} — stale "
+                    f"candle {price[0].isoformat()} shown for reference "
+                    "only, capped at Watch, no entry/stop/target")
+            elif not price:
+                row["reasons"].append(
+                    "No stored candle price on or before the contract "
+                    "day — close/entry unavailable")
+            row.update({"symbol": company.symbol, "name": company.name,
+                        "sector": company.sector,
+                        "price_date": price[0].isoformat() if price else None})
+            results.append(row)
+        results.sort(key=lambda r: -r["score"])
+        out[day] = results
+        if progress:
+            progress(day, done, len(dates),
+                     time.monotonic() - started)
+    return out
+
+
+def _diagnostics_fingerprint(max_days):
+    agg = FloorsheetContract.objects.aggregate(d=Max("date"), i=Max("id"))
+    return f"diag-v2:{max_days}:{agg['d']}:{agg['i']}"
+
+
+
+def diagnostics_report(max_days=75, progress=None, force=False):
+    """Segment all Buy/Strong Buy signals over max_days contract
+    days. Same signal generation as paper_tracking_report; live
+    rules unchanged. Saves snapshot daily-footprint-diagnostics-v1."""
+    fingerprint = _diagnostics_fingerprint(max_days)
+    try:
+        snap = PrecomputedSnapshot.objects.filter(
+            key="daily-footprint-diagnostics-v1").first()
+        if not force and snap and snap.fingerprint == fingerprint and snap.payload:
+            if progress:
+                progress("cached", 1, 1, 0)
+            return snap.payload
+    except Exception:
+        pass
+    dates = contract_dates(limit=max_days + 1)
+    cache = analyze_days_bulk(dates, progress=progress)
+    signals = []
+    for day in sorted(dates):
+        hist = sorted(d for d in dates if d <= day)[-15:]
+        per_symbol = {}
+        for d in hist:
+            for row in cache[d]:
+                per_symbol.setdefault(row["symbol"], []).append(row)
+        latest = {r["symbol"] for r in cache[day]}
+        for symbol, rows_hist in per_symbol.items():
+            if symbol in latest and len(rows_hist) >= 3:
+                combined = combine_multi_day(rows_hist)
+                if combined["decision"] in ("Buy Setup",
+                                            "Strong Buy Setup") \
+                        and combined.get("close"):
+                    signals.append((day, combined))
+    index_closes, _note = _official_index_closes()
+    sector_map = dict(Company.objects.values_list("symbol", "sector"))
+    future = {}
+    if signals:
+        qs = (DailyPrice.objects.filter(
+            company__symbol__in={r["symbol"] for _, r in signals},
+            date__gt=min(d for d, _ in signals))
+            .order_by("company__symbol", "date")
+            .values_list("company__symbol", "date", "open", "high",
+                         "low", "close"))
+        for symbol, date, o, h, l, c in qs.iterator(chunk_size=5000):
+            future.setdefault(symbol, []).append(
+                (date, float(o), float(h), float(l), float(c)))
+    # Reuse paper-tracking outcomes when already computed for the
+    # same symbol|date|variant; simulate only what is missing.
+    paper = {}
+    try:
+        snap = PrecomputedSnapshot.objects.filter(
+            key="daily-footprint-paper-records-v1").first()
+        paper = ((snap.payload or {}).get("records", {}) if snap else {})
+    except Exception:
+        paper = {}
+
+    def _sim(day, row, fut, variant):
+        rec = paper.get(f"{row['symbol']}|{day}|{variant}")
+        if rec and rec.get("outcome") not in (None, "pending"):
+            return {"outcome": rec["outcome"],
+                    "return_pct": rec.get("return_pct")}
+        return simulate_variant(row, fut, variant)
+
+    records = []
+    for day, row in signals:
+        fut = [x for x in future.get(row["symbol"], []) if x[0] > day]
+        records.append({
+            "day": day, "row": row,
+            "baseline": _sim(day, row, fut, "baseline"),
+            "poc_limit": _sim(day, row, fut, "poc_limit"),
+            "regime": classify_regime(index_closes, day)})
+    result = segment_signals(records, sector_map)
+    report = {"contract_days": len(dates), "signals": len(signals),
+              "overall_baseline": _seg_stats(
+                  [r["baseline"] for r in records]),
+              "overall_poc_limit": _seg_stats(
+                  [r["poc_limit"] for r in records]),
+              "segments": result["segments"], "leads": result["leads"],
+              "segments_tested": result["segments_tested"],
+              "warning": (
+                  f"{result['segments_tested']} segment labels tested: "
+                  "some will look positive by chance (multiple "
+                  "testing). A subset is only a lead if avg>0 after "
+                  "costs, samples>=50, and positive in BOTH train "
+                  "Aug-Oct and test Nov-Dec. Live rules NOT changed; "
+                  "paper-confirm any lead before using it.")}
+    try:
+        PrecomputedSnapshot.objects.update_or_create(
+            key="daily-footprint-diagnostics-v1",
+            defaults={"fingerprint": fingerprint,
+                      "payload": report})
+    except Exception:
+        pass
+    return report
+
+
+# ------------------------------------------------------------------
+# Inverse / horizon / combo diagnostics (2026-12-30, after the
+# 75-day diagnostics found NO positive lead: Strong Buy -1.52%
+# worse than Buy -1.19%, score 85+ worst -1.93%, fresh SuperTrend
+# flip 0-1d -2.31%). Hypotheses tested, live rules NOT changed:
+#  1. Inverse: Avoid/Strong Avoid may be selling exhaustion with
+#     positive forward returns; high score / fresh flip may be
+#     buying exhaustion (distribution) with negative forwards.
+#  2. Exit horizons: close-to-close 1/3/5/10-session returns per
+#     subset (net of round-trip cost), not only stop/target sim.
+#  3. Combo filters: POC-limit entry stacked with qty>=50k,
+#     trades>=200, SuperTrend green 6d+, close 0-2% above POC.
+#  4. Score inversion: correlation of score vs forward return.
+# A lead needs avg>0 after costs, n>=50, positive train AND test.
+# ------------------------------------------------------------------
+
+HORIZONS = (1, 3, 5, 10)
+
+
+def forward_returns(close, future_ohlc, horizons=HORIZONS):
+    """Net close-to-close % return h sessions after signal close."""
+    out = {}
+    for h in horizons:
+        if close and len(future_ohlc) >= h:
+            out[h] = round((future_ohlc[h - 1][4] - close) / close * 100
+                           - TRADE_COST_PCT, 2)
+        else:
+            out[h] = None
+    return out
+
+
+def _horizon_stats(records):
+    out = {}
+    for h in HORIZONS:
+        rets = [r["fwd"][h] for r in records if r["fwd"].get(h) is not None]
+        out[str(h)] = {
+            "samples": len(rets),
+            "win_pct": round(sum(1 for x in rets if x > 0)
+                             / len(rets) * 100, 1) if rets else None,
+            "avg_pct": round(sum(rets) / len(rets), 2) if rets else None,
+        }
+    return out
+
+
+def _is_train(day):
+    return str(day)[:7] <= "2026-10"
+
+
+def _subset_report(records, predicate):
+    sub = [r for r in records if predicate(r)]
+    return {
+        "signals": len(sub),
+        "horizons": _horizon_stats(sub),
+        "train": _horizon_stats([r for r in sub if _is_train(r["day"])]),
+        "test": _horizon_stats([r for r in sub if not _is_train(r["day"])]),
+    }
+
+
+def _lead_ok(stats, horizon="5"):
+    h = stats["horizons"][horizon]
+    tr, te = stats["train"][horizon], stats["test"][horizon]
+    return bool(h["avg_pct"] is not None and h["avg_pct"] > 0
+                and h["samples"] >= 50
+                and (tr["avg_pct"] or -1) > 0 and tr["samples"] >= 20
+                and (te["avg_pct"] or -1) > 0 and te["samples"] >= 20)
+
+
+def inverse_subsets(records):
+    """records: [{day,row,fwd}] for ALL decisions."""
+    def dec(*names):
+        return lambda r: r["row"].get("decision") in names
+    def score_between(lo, hi=None):
+        return lambda r: (r["row"].get("score") or 0) >= lo and (
+            hi is None or (r["row"].get("score") or 0) < hi)
+    def fresh_flip(r):
+        row = r["row"]
+        return (row.get("supertrend_trend") == 1
+                and row.get("supertrend_flip_days_ago") is not None
+                and row["supertrend_flip_days_ago"] < 2)
+    defs = {
+        "Strong Avoid": dec("Strong Avoid"),
+        "Avoid": dec("Avoid"),
+        "Avoid+StrongAvoid": dec("Avoid", "Strong Avoid"),
+        "Watch": dec("Watch"),
+        "Reversal candidate": lambda r: bool(
+            r["row"].get("reversal_candidate")),
+        "Buy": dec("Buy Setup"),
+        "Strong Buy": dec("Strong Buy Setup"),
+        "score<32": score_between(0, 32),
+        "score32-44": score_between(32, 45),
+        "score45-61": score_between(45, 62),
+        "score62-69": score_between(62, 70),
+        "score70-79": score_between(70, 80),
+        "score80-84": score_between(80, 85),
+        "score85+": score_between(85),
+        "fresh flip 0-1d": fresh_flip,
+        "fresh flip + score>=70": lambda r: fresh_flip(r)
+            and (r["row"].get("score") or 0) >= 70,
+        "cum_delta<-20": lambda r: (r["row"].get("cum_delta_pct")
+                                    or 0) < -20,
+        "cum_delta 40+": lambda r: (r["row"].get("cum_delta_pct")
+                                    or 0) >= 40,
+        "volume<0.5x": lambda r: (r["row"].get("volume_ratio")
+                                  or 99) < 0.5,
+    }
+    out, leads = {}, []
+    for name, pred in defs.items():
+        stats = _subset_report(records, pred)
+        out[name] = stats
+        for h in ("3", "5", "10"):
+            if _lead_ok(stats, h):
+                leads.append({"subset": name, "horizon": int(h),
+                              "stats": stats["horizons"][h],
+                              "train": stats["train"][h],
+                              "test": stats["test"][h]})
+    return out, leads
+
+
+def score_inversion(records, horizon=5):
+    """Pearson correlation score vs forward return; negative means
+    higher score predicts worse return (score inversion)."""
+    pairs = [(r["row"].get("score"), r["fwd"].get(horizon))
+             for r in records
+             if r["row"].get("score") is not None
+             and r["fwd"].get(horizon) is not None]
+    if len(pairs) < 30:
+        return {"samples": len(pairs), "correlation": None}
+    xs = [p[0] for p in pairs]; ys = [p[1] for p in pairs]
+    mx, my = sum(xs) / len(xs), sum(ys) / len(ys)
+    num = sum((x - mx) * (y - my) for x, y in pairs)
+    den = (sum((x - mx) ** 2 for x in xs)
+           * sum((y - my) ** 2 for y in ys)) ** 0.5
+    return {"samples": len(pairs), "horizon": horizon,
+            "correlation": round(num / den, 3) if den else None}
+
+
+def combo_filters(records):
+    """Stacked combo on Buy/Strong Buy records carrying poc sim.
+    records: [{day,row,fwd,poc_limit}]"""
+    buys = [r for r in records if r["row"].get("decision")
+            in ("Buy Setup", "Strong Buy Setup")]
+    steps = [
+        ("Buy+StrongBuy (poc_limit)", lambda r: True),
+        ("+ qty>=50k", lambda r: (r["row"].get("total_qty") or 0) >= 50000),
+        ("+ trades>=200", lambda r: (r["row"].get("trades") or 0) >= 200),
+        ("+ ST green 6d+", lambda r: r["row"].get("supertrend_trend") == 1
+            and (r["row"].get("supertrend_flip_days_ago") or 0) >= 6),
+        ("+ close 0-2% above POC", lambda r:
+            r["row"].get("close_vs_multi_poc_pct") is not None
+            and 0 <= r["row"]["close_vs_multi_poc_pct"] <= 2),
+    ]
+    out, leads, current = {}, [], buys
+    for name, pred in steps:
+        current = [r for r in current if pred(r)]
+        poc = _seg_stats([r["poc_limit"] for r in current])
+        train = _seg_stats([r["poc_limit"] for r in current
+                            if _is_train(r["day"])])
+        test = _seg_stats([r["poc_limit"] for r in current
+                           if not _is_train(r["day"])])
+        out[name] = {"signals": len(current), "poc_limit": poc,
+                     "train": train, "test": test,
+                     "horizons": _horizon_stats(current)}
+        if (poc["avg_pct"] is not None and poc["avg_pct"] > 0
+                and poc["samples"] >= 50
+                and (train["avg_pct"] or -1) > 0
+                and train["samples"] >= 20
+                and (test["avg_pct"] or -1) > 0
+                and test["samples"] >= 20):
+            leads.append({"combo": name, "poc_limit": poc,
+                          "train": train, "test": test})
+    return out, leads
+
+
+def inverse_diagnostics_report(max_days=75, progress=None):
+    """All-decision forward-return diagnostics. Read-only."""
+    import copy
+    dates = contract_dates(limit=max_days + 1)
+    cache = analyze_days_bulk(dates, progress=progress)
+    records = []
+    for day in sorted(dates):
+        hist = sorted(d for d in dates if d <= day)[-15:]
+        per_symbol = {}
+        for d in hist:
+            for row in cache[d]:
+                per_symbol.setdefault(row["symbol"], []).append(row)
+        latest = {r["symbol"] for r in cache[day]}
+        for symbol, rows_hist in per_symbol.items():
+            if symbol in latest and len(rows_hist) >= 3:
+                combined = combine_multi_day(copy.deepcopy(rows_hist))
+                if combined.get("close"):
+                    records.append({"day": day, "row": combined})
+    future = {}
+    if records:
+        qs = (DailyPrice.objects.filter(
+            company__symbol__in={r["row"]["symbol"] for r in records},
+            date__gt=min(r["day"] for r in records))
+            .order_by("company__symbol", "date")
+            .values_list("company__symbol", "date", "open", "high",
+                         "low", "close"))
+        for symbol, date, o, h, l, c in qs.iterator(chunk_size=5000):
+            future.setdefault(symbol, []).append(
+                (date, float(o), float(h), float(l), float(c)))
+    for rec in records:
+        fut = [x for x in future.get(rec["row"]["symbol"], [])
+               if x[0] > rec["day"]]
+        rec["fwd"] = forward_returns(rec["row"]["close"], fut)
+        rec["poc_limit"] = simulate_variant(rec["row"], fut, "poc_limit")
+    subsets, inv_leads = inverse_subsets(records)
+    combos, combo_leads = combo_filters(records)
+    report = {
+        "contract_days": len(dates), "records": len(records),
+        "subsets": subsets, "inverse_leads": inv_leads,
+        "combos": combos, "combo_leads": combo_leads,
+        "score_inversion": {str(h): score_inversion(records, h)
+                            for h in HORIZONS},
+        "warning": (
+            "Inverse/horizon/combo diagnostics: many subsets tested, "
+            "positives by chance expected. Lead = avg>0 after costs, "
+            "n>=50, positive train Aug-Oct AND test Nov-Dec. "
+            "Forward returns overlap (same stock many days) and are "
+            "close-to-close, not fillable-trade proof. Live rules "
+            "NOT changed; paper-confirm any lead."),
+    }
+    try:
+        PrecomputedSnapshot.objects.update_or_create(
+            key="daily-footprint-inverse-diagnostics-v1",
+            defaults={"fingerprint": f"inv:{max_days}:{max(dates)}",
+                      "payload": report})
+    except Exception:
+        pass
+    return report

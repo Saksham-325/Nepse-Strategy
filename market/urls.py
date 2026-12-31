@@ -1,8 +1,10 @@
 from django.urls import path
 
 from . import final_complete, views
+from .banking_rs_views import banking_rs
 
 urlpatterns = [
+    path("banking-rs/", banking_rs, name="banking_rs"),
     path("", views.dashboard, name="dashboard"),
     path("stocks/", views.home, name="home"),
     path("stock/<path:symbol>/", views.stock_detail, name="stock_detail"),
