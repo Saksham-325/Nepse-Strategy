@@ -5,7 +5,23 @@ Footprint side classification is a tick-rule approximation.
 Index footprint levels are estimated inside the candle and labelled so.
 """
 import re
+import time
 from collections import defaultdict
+
+_FP_CACHE={}
+_FP_TTL=300
+
+def _last_60_dates(dates):
+    uniq=sorted({str(d) for d in dates if d})
+    return uniq[-60:]
+
+def _cache_get(k):
+    v=_FP_CACHE.get(k)
+    return v[1] if v and time.time()-v[0]<_FP_TTL else None
+
+def _cache_put(k,v):
+    _FP_CACHE[k]=(time.time(),v); return v
+
 
 INDEX_SLUGS = ["nepse", "nepse-index", "nepal-stock-exchange"]
 
@@ -172,6 +188,10 @@ def footprint(symbol, date=None):
                     "note": "No floorsheet contracts stored for this symbol."}
         qs = qs.filter(date=latest)
         date = latest
+    _ck=(comp.symbol,str(date))
+    _hit=_cache_get(_ck)
+    if _hit is not None:
+        return _hit
     rows = list(qs.values("id", "contract_id", "quantity", "rate"))
     rows.sort(key=lambda r: _contract_key(r["contract_id"], r["id"]))
     levels = {}
@@ -194,9 +214,13 @@ def footprint(symbol, date=None):
         lv["total"] = lv["buy"] + lv["sell"]
         lv["delta"] = lv["buy"] - lv["sell"]
     poc = max(out, key=lambda x: x["total"])["price"] if out else None
-    stored_days = (FloorsheetContract.objects.filter(company=comp)
-                   .values("date").distinct().count())
-    return {"symbol": comp.symbol, "date": str(date), "levels": out,
+    all_dates = list(FloorsheetContract.objects.filter(company=comp)
+                     .values_list("date", flat=True).distinct()
+                     .order_by("date"))
+    stored_days = len(all_dates)
+    available = _last_60_dates(all_dates)
+    return _cache_put(_ck, {"symbol": comp.symbol, "date": str(date), "levels": out,
+            "available_dates": available,
             "footprint_days_stored": stored_days,
             "footprint_days_target": 60,
             "footprint_history_note": (
@@ -208,7 +232,7 @@ def footprint(symbol, date=None):
             "poc": poc, "buy_total": buy_total, "sell_total": sell_total,
             "delta": buy_total - sell_total, "trades": len(rows),
             "note": "Tick-rule approximation: aggressive side estimated "
-                    "from price movement between contracts."}
+                    "from price movement between contracts."})
 
 
 def index_footprint(slug, date=None):
@@ -240,6 +264,9 @@ def index_footprint(slug, date=None):
                        "delta": buy - (total - buy), "estimated": True})
     poc = max(levels, key=lambda x: x["total"])["price"]
     return {"symbol": name, "date": bar["date"], "levels": levels,
+            "available_dates": _last_60_dates([b["date"] for b in bars]),
+            "footprint_days_stored": min(60, len(bars)),
+            "footprint_days_target": 60,
             "poc": poc, "estimated": True,
             "buy_total": sum(l["buy"] for l in levels),
             "sell_total": sum(l["sell"] for l in levels),

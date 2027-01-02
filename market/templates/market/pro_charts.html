@@ -46,6 +46,7 @@ tr.poc td{background:#facc15!important;color:#111827!important;font-weight:800}
 .tv-watch{margin-top:12px}.tv-watch button{display:block;width:100%;text-align:left;background:none;border:0;border-bottom:1px solid #2a2e39;color:#d1d4dc;padding:7px 4px;cursor:pointer;font-size:12px}
 .tv-watch button:hover{background:#2a2e39}
 .tv-hint{color:#787b86;font-size:12px}
+.tv-fp-dates{display:flex;gap:6px;margin:6px 0}.tv-fp-dates select{flex:1;background:#131722;color:#d1d4dc;border:1px solid #2a2e39;border-radius:6px;padding:6px}.tv-fp-dates button{background:#1e222d;color:#d1d4dc;border:1px solid #2a2e39;border-radius:6px;padding:6px 10px;cursor:pointer}.tv-fp-list{display:flex;flex-wrap:wrap;gap:4px;max-height:74px;overflow:auto;margin-bottom:8px}.tv-fp-list button{background:#1e222d;color:#9db2ce;border:1px solid #2a2e39;border-radius:12px;padding:3px 8px;font-size:11px;cursor:pointer}.tv-fp-list button.active{background:#2962ff;color:#fff;border-color:#2962ff}
 </style>
 <div class="tv-wrap">
   <div class="tv-bar">
@@ -91,7 +92,9 @@ tr.poc td{background:#facc15!important;color:#111827!important;font-weight:800}
       <div id="tvPanes"></div>
     </div>
     <div class="tv-side">
-      <h3>Footprint</h3>
+      <h3>Footprint · Last 60 Days</h3>
+      <div class="tv-fp-dates"><button id="tvFpPrev" title="Previous day">‹</button><select id="tvFpDate" title="Footprint date (last 60 trading days)"></select><button id="tvFpNext" title="Next day">›</button></div>
+      <div id="tvFpDateList" class="tv-fp-list"></div>
       <div id="tvFootprint"><div class="tv-note">Click a candle to see its footprint.</div></div>
       <div class="tv-watch"><h3>Watchlist</h3><div id="tvWatch"></div></div>
     </div>
@@ -586,6 +589,25 @@ function miniCandle(b){
   "' width='20' height='"+Math.max(2,Math.abs(y(b.open)-y(b.close)))+
   "' fill='"+col+"'/></svg>";
 }
+let fpDates=[],fpDate=null;
+function renderFpDates(dates,current){
+ fpDates=dates.slice(-60);fpDate=current;
+ const sel=$("tvFpDate");
+ sel.innerHTML=fpDates.map(dt=>"<option value='"+dt+"'"+(dt===current?" selected":"")+">"+dt+"</option>").join("");
+ $("tvFpDateList").innerHTML=fpDates.slice().reverse().map(dt=>"<button data-fpdate='"+dt+"' class='"+(dt===current?"active":"")+"'>"+dt.slice(5)+"</button>").join("");
+ $("tvFpDateList").querySelectorAll("[data-fpdate]").forEach(b=>b.onclick=()=>selectFpDate(b.dataset.fpdate));
+}
+function selectFpDate(dt){
+ const bar=(rawBars||[]).find(x=>x.date===dt)||bars.find(x=>x.date===dt);
+ if(bar){hoverBar=bar;updateLegend(bar);loadFootprint(bar);}
+ else loadFootprint({date:dt,open:0,high:0,low:0,close:0,volume:0});
+}
+document.addEventListener("DOMContentLoaded",()=>{
+ const sel=$("tvFpDate");if(sel)sel.onchange=()=>selectFpDate(sel.value);
+ const pv=$("tvFpPrev"),nx=$("tvFpNext");
+ if(pv)pv.onclick=()=>{const i=fpDates.indexOf(fpDate);if(i>0)selectFpDate(fpDates[i-1]);};
+ if(nx)nx.onclick=()=>{const i=fpDates.indexOf(fpDate);if(i>=0&&i<fpDates.length-1)selectFpDate(fpDates[i+1]);};
+});
 async function loadFootprint(bar){
  const box=$("tvFootprint");
  box.innerHTML="<div class='tv-note'>Loading footprint "+esc(bar.date)+" …</div>";
@@ -594,6 +616,7 @@ async function loadFootprint(bar){
    "/?date="+encodeURIComponent(bar.date));
   const d=await r.json();
   if(d.error)throw new Error(d.error);
+  renderFpDates(d.available_dates||[],d.date);
   const levels=d.levels||[],maxT=Math.max(1,...levels.map(l=>l.total||0));
   const pocLevel=levels.find(l=>l.price===d.poc);
   let html="<div class='tv-selected'>"+miniCandle(bar)+"<div><b>Selected candle · "+
