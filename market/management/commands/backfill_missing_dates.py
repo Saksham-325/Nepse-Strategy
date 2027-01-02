@@ -70,7 +70,7 @@ def present_threshold(counts):
     if not nonzero:
         return 1
     typical = nonzero[len(nonzero) // 2]
-    return max(10, typical // 5)
+    return max(1, typical // 5)
 
 
 def classify(count, threshold, day, holidays):
@@ -192,9 +192,11 @@ class Command(BaseCommand):
                 "open": data["open"], "high": data["high"],
                 "low": data["low"], "close": data["close"],
                 "volume": data.get("volume") or 0,
-                "turnover": data.get("turnover"),
-                "source": source,
             }
+            if "turnover" in fields:
+                kwargs["turnover"] = data.get("turnover")
+            if "source" in fields:
+                kwargs["source"] = source
             if "per_change" in fields:
                 pc = data.get("per_change")
                 if pc is None and prev_close.get(company.id):
@@ -205,6 +207,10 @@ class Command(BaseCommand):
 
         new_prices, filled = [], set()
         official_error = None
+        if dry_run:
+            return {"inserted": 0, "official": 0, "dataset": 0,
+                    "official_rows": 0, "official_error": None,
+                    "dry_run": True}
         try:
             rows = fetch_official_rows(day)
         except Exception as error:  # source unreachable: report, continue
@@ -230,7 +236,7 @@ class Command(BaseCommand):
                 "turnover": parse_decimal(row.get("totalTradedValue")),
                 "per_change": parse_decimal(
                     row.get("percentageChange") or row.get("perChange")),
-            }, DailyPrice.Source.NEPSE))
+            }, getattr(getattr(DailyPrice, "Source", None), "NEPSE", "nepse")))
             filled.add(company.id)
 
         # Dataset fallback only when the official source confirmed a
@@ -248,7 +254,9 @@ class Command(BaseCommand):
                     data = None
                 if data is not None:
                     new_prices.append(make_price(
-                        company, data, DailyPrice.Source.DATASET))
+                        company, data,
+                        getattr(getattr(DailyPrice, "Source", None),
+                                "DATASET", "dataset")))
                     dataset_filled += 1
                 time.sleep(0.02)
 
@@ -297,8 +305,17 @@ class Command(BaseCommand):
         threshold = present_threshold(wide.values())
         holidays = fetch_holidays({start.year, end.year})
         idx_model = index_model()
-        index_before = (counts_by_date(idx_model, start, end)
-                        if idx_model else {})
+        index_before = {}
+        if idx_model:
+            try:
+                index_before = counts_by_date(idx_model, start, end)
+            except Exception as error:
+                # e.g. Neon table not migrated yet: report, do not crash.
+                self.stdout.write(self.style.WARNING(
+                    "Index table not available (" + str(error) + "). "
+                    "Run python manage.py migrate against this database "
+                    "first, then re-run backfill_missing_dates."))
+                idx_model = None
 
         results = {}
         for day in daterange(start, end):
@@ -313,7 +330,9 @@ class Command(BaseCommand):
             outcome = self.backfill_stock_date(
                 day, companies, options["dry_run"],
                 use_dataset=not options["no_dataset"])
-            if outcome["inserted"]:
+            if outcome.get("dry_run"):
+                results[day] = ("missing (dry run: would fetch/insert)", count)
+            elif outcome["inserted"]:
                 results[day] = (
                     f"inserted {outcome['inserted']} candles "
                     f"(official {outcome['official']}, "

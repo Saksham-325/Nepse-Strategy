@@ -22,7 +22,6 @@ from pathlib import Path
 
 from django.conf import settings
 from django.core.management.base import BaseCommand, CommandError
-from django.db import connection, transaction
 
 from market.models import Broker, Company, DailyPrice, FloorsheetContract
 
@@ -66,6 +65,18 @@ def detect_missing_contract_days(window=60):
     """
     price_dates = target_trading_days(window)
     return missing_dates(price_dates, stored_contract_dates())
+
+
+def _as_date(value):
+    """Dataset business_date may be date, datetime or 'YYYY-MM-DD' string."""
+    if value is None:
+        return None
+    if isinstance(value, date):
+        return value
+    try:
+        return date.fromisoformat(str(value)[:10])
+    except ValueError:
+        return None
 
 
 def parse_date(value):
@@ -115,7 +126,7 @@ class Command(BaseCommand):
     )
 
     def add_arguments(self, parser):
-        parser.add_argument("--days", type=int, default=10)
+        parser.add_argument("--days", type=int, default=75)
         parser.add_argument(
             "--date", default="",
             help="Backfill one specific date (YYYY-MM-DD), e.g. a day "
@@ -130,8 +141,6 @@ class Command(BaseCommand):
         parser.add_argument("--cache-dir", default="")
         parser.add_argument("--dry-run", action="store_true",
                             help="Show missing days only, download/save nothing.")
-        parser.add_argument("--skip-snapshot", action="store_true",
-                            help="Skip snapshot refresh (run precompute_footprint after).")
 
     def _download(self, year, month, cache_dir, refresh=False):
         path = cache_dir / f"{year}-{month:02d}.parquet"
@@ -216,116 +225,81 @@ class Command(BaseCommand):
             Path(settings.BASE_DIR) / "data_cache" / "floorsheet"
         cache_dir.mkdir(parents=True, exist_ok=True)
 
-        companies = {c.symbol: c.id for c in Company.objects.all()}
-        brokers = {b.code: b.id for b in Broker.objects.all()}
+        companies = {c.symbol: c for c in Company.objects.all()}
+        brokers = {b.code: b for b in Broker.objects.all()}
         wanted = set(missing)
         saved_per_day = Counter()
         months = sorted({(d.year, d.month) for d in missing})
 
-        # Fast SQLite import: relax fsync/journal during bulk load,
-        # restore afterwards. Safe here: resumable, stored days skip,
-        # ignore_conflicts makes a crashed rerun idempotent.
-        _is_sqlite = connection.vendor == "sqlite"
-        _old_pragmas = {}
-        if _is_sqlite:
-            with connection.cursor() as cur:
-                for name in ("synchronous", "journal_mode", "temp_store", "cache_size"):
-                    cur.execute(f"PRAGMA {name}")
-                    _old_pragmas[name] = cur.fetchone()[0]
-                cur.execute("PRAGMA synchronous=OFF")
-                cur.execute("PRAGMA journal_mode=MEMORY")
-                cur.execute("PRAGMA temp_store=MEMORY")
-                cur.execute("PRAGMA cache_size=-200000")
-        _t0 = time.time()
-        _done_rows = 0
-        _total_missing_days = len(missing)
-        try:
-         for year, month in months:
-             try:
-                 path = self._download(year, month, cache_dir, refresh=options["refresh_cache"])
-             except CommandError as exc:
-                 self.stdout.write(self.style.WARNING(str(exc)))
-                 continue
-             parquet = pq.ParquetFile(path)
-             for batch in parquet.iter_batches(
-                 batch_size=262144, columns=COLUMNS
-             ):
-                 rows = [
-                     r for r in batch.to_pylist()
-                     if r.get("business_date") in wanted
-                 ]
-                 if not rows:
-                     continue
-                 # Create any missing companies/brokers in bulk.
-                 new_symbols = {
-                     (r.get("stock_symbol") or "").strip().upper()
-                     for r in rows
-                 } - set(companies)
-                 new_symbols.discard("")
-                 if new_symbols:
-                     Company.objects.bulk_create(
-                         [Company(symbol=s, name=s) for s in new_symbols],
-                         ignore_conflicts=True,
-                     )
-                     companies.update({
-                         c.symbol: c.id for c in Company.objects.filter(
-                             symbol__in=new_symbols)
-                     })
-                 new_codes = {
-                     str(r[k]) for r in rows for k in ("buyer", "seller")
-                     if r.get(k) is not None
-                 } - set(brokers)
-                 if new_codes:
-                     Broker.objects.bulk_create(
-                         [Broker(code=c, name="") for c in new_codes],
-                         ignore_conflicts=True,
-                     )
-                     brokers.update({
-                         b.code: b.id for b in Broker.objects.filter(
-                             code__in=new_codes)
-                     })
-                 objects = []
-                 for r in rows:
-                     symbol = (r.get("stock_symbol") or "").strip().upper()
-                     if (not symbol or r.get("buyer") is None
-                             or r.get("seller") is None
-                             or symbol not in companies):
-                         continue
-                     objects.append(FloorsheetContract(
-                         company_id=companies[symbol],
-                         date=r["business_date"],
-                         contract_id=str(r.get("contract_no") or "")[:80],
-                         buyer_broker_id=brokers[str(r["buyer"])],
-                         seller_broker_id=brokers[str(r["seller"])],
-                         quantity=int(r.get("quantity") or 0),
-                         rate=r.get("rate"),
-                         amount=r.get("amount"),
-                         source="HF sandil716/Nepse_Floorsheet",
-                     ))
-                     saved_per_day[r["business_date"]] += 1
-                 if objects:
-                     with transaction.atomic():
-                         FloorsheetContract.objects.bulk_create(
-                             objects, batch_size=10000, ignore_conflicts=True
-                         )
-                     _done_rows += len(objects)
-                     _elapsed = max(time.time() - _t0, 0.001)
-                     _rate = _done_rows / _elapsed
-                     _est_total = _total_missing_days * 45000
-                     _eta_min = max(_est_total - _done_rows, 0) / max(_rate, 1) / 60
-                     _days_done = sum(1 for d in missing if saved_per_day.get(d))
-                     self.stdout.write(
-                         f"  imported {_done_rows:,} rows | {_rate:,.0f} rows/sec | "
-                         f"days {_days_done}/{_total_missing_days} | "
-                         f"elapsed {_elapsed/60:.1f} min | ETA ~{_eta_min:.1f} min")
+        for year, month in months:
+            try:
+                path = self._download(year, month, cache_dir, refresh=options["refresh_cache"])
+            except CommandError as exc:
+                self.stdout.write(self.style.WARNING(str(exc)))
+                continue
+            parquet = pq.ParquetFile(path)
+            for batch in parquet.iter_batches(
+                batch_size=65536, columns=COLUMNS
+            ):
+                rows = []
+                for r in batch.to_pylist():
+                    bd = _as_date(r.get("business_date"))
+                    if bd in wanted:
+                        r = dict(r); r["business_date"] = bd; rows.append(r)
+                if not rows:
+                    continue
+                # Create any missing companies/brokers in bulk.
+                new_symbols = {
+                    (r.get("stock_symbol") or "").strip().upper()
+                    for r in rows
+                } - set(companies)
+                new_symbols.discard("")
+                if new_symbols:
+                    Company.objects.bulk_create(
+                        [Company(symbol=s, name=s) for s in new_symbols],
+                        ignore_conflicts=True,
+                    )
+                    companies.update({
+                        c.symbol: c for c in Company.objects.filter(
+                            symbol__in=new_symbols)
+                    })
+                new_codes = {
+                    str(r[k]) for r in rows for k in ("buyer", "seller")
+                    if r.get(k) is not None
+                } - set(brokers)
+                if new_codes:
+                    Broker.objects.bulk_create(
+                        [Broker(code=c, name="") for c in new_codes],
+                        ignore_conflicts=True,
+                    )
+                    brokers.update({
+                        b.code: b for b in Broker.objects.filter(
+                            code__in=new_codes)
+                    })
+                objects = []
+                for r in rows:
+                    symbol = (r.get("stock_symbol") or "").strip().upper()
+                    if (not symbol or r.get("buyer") is None
+                            or r.get("seller") is None
+                            or symbol not in companies):
+                        continue
+                    objects.append(FloorsheetContract(
+                        company=companies[symbol],
+                        date=r["business_date"],
+                        contract_id=str(r.get("contract_no") or "")[:80],
+                        buyer_broker=brokers[str(r["buyer"])],
+                        seller_broker=brokers[str(r["seller"])],
+                        quantity=int(r.get("quantity") or 0),
+                        rate=r.get("rate"),
+                        amount=r.get("amount"),
+                        source="HF sandil716/Nepse_Floorsheet",
+                    ))
+                    saved_per_day[r["business_date"]] += 1
+                if objects:
+                    FloorsheetContract.objects.bulk_create(
+                        objects, batch_size=2000, ignore_conflicts=True
+                    )
 
-        finally:
-            if _is_sqlite:
-                with connection.cursor() as cur:
-                    cur.execute(f"PRAGMA synchronous={_old_pragmas.get('synchronous', 2)}")
-                    cur.execute(f"PRAGMA journal_mode={_old_pragmas.get('journal_mode', 'delete')}")
-                    cur.execute(f"PRAGMA temp_store={_old_pragmas.get('temp_store', 0)}")
-                    cur.execute(f"PRAGMA cache_size={_old_pragmas.get('cache_size', -2000)}")
         for day in missing:
             count = saved_per_day.get(day, 0)
             if count:
@@ -336,18 +310,14 @@ class Command(BaseCommand):
                     "or stale cache — retry with --refresh-cache)"
                 ))
         # Refresh the Daily Footprint snapshot so the page loads fast.
-        if options.get("skip_snapshot") or len(missing) > 15:
-            self.stdout.write("Snapshot refresh skipped for large backfill; "
-                              "run python manage.py precompute_footprint")
-        else:
-         try:
-             from market.footprint_daily import refresh_snapshot
-             refresh_snapshot()
-             self.stdout.write("Daily Footprint snapshot refreshed.")
-         except Exception as exc:
-             self.stdout.write(self.style.WARNING(
-                 f"Snapshot refresh failed: {exc}. Run "
-                 "python manage.py precompute_footprint"))
+        try:
+            from market.footprint_daily import refresh_snapshot
+            refresh_snapshot()
+            self.stdout.write("Daily Footprint snapshot refreshed.")
+        except Exception as exc:
+            self.stdout.write(self.style.WARNING(
+                f"Snapshot refresh failed: {exc}. Run "
+                "python manage.py precompute_footprint"))
         total = FloorsheetContract.objects.count()
         self.stdout.write(self.style.SUCCESS(
             f"Backfill done. Contract rows now stored: {total:,} "

@@ -184,8 +184,20 @@ def footprint(symbol, date=None):
     else:
         latest = qs.order_by("-date").values_list("date", flat=True).first()
         if not latest:
-            return {"symbol": comp.symbol, "date": None, "levels": [],
-                    "note": "No floorsheet contracts stored for this symbol."}
+            from .models import DailyPrice
+            pd = list(DailyPrice.objects.filter(company=comp)
+                      .values_list("date", flat=True).order_by("-date")[:60])[::-1]
+            avail = _last_60_dates(pd)
+            return {"symbol": comp.symbol, "date": avail[-1] if avail else None,
+                    "levels": [], "available_dates": avail, "stored_dates": [],
+                    "missing_dates": avail, "footprint_days_stored": 0,
+                    "footprint_days_target": 60, "poc": None,
+                    "buy_total": 0, "sell_total": 0, "delta": 0, "trades": 0,
+                    "footprint_history_note": "Footprint history stored: 0 "
+                    "day(s) for this symbol (target 60). Run: python "
+                    "manage.py backfill_footprint --days 75 --refresh-cache "
+                    "(local) to collect 60+ days.",
+                    "note": "No floorsheet contracts stored for this symbol yet."}
         qs = qs.filter(date=latest)
         date = latest
     _ck=(comp.symbol,str(date))
@@ -218,9 +230,25 @@ def footprint(symbol, date=None):
                      .values_list("date", flat=True).distinct()
                      .order_by("date"))
     stored_days = len(all_dates)
-    available = _last_60_dates(all_dates)
+    # Missing = last 60 price dates with no contracts for this symbol.
+    try:
+        from .models import DailyPrice
+        price_dates = list(DailyPrice.objects.filter(company=comp)
+                           .values_list("date", flat=True)
+                           .order_by("-date")[:60])[::-1]
+    except Exception:
+        price_dates = []
+    stored_set = {str(d) for d in all_dates}
+    missing_dates = [str(d) for d in price_dates
+                     if str(d) not in stored_set]
+    # Selector always shows last 60 trading days (price dates), even
+    # when contracts for some/all of them are not stored yet.
+    available = _last_60_dates([str(d) for d in price_dates] +
+                               [str(d) for d in all_dates])
+    stored_dates = [d for d in available if d in stored_set]
     return _cache_put(_ck, {"symbol": comp.symbol, "date": str(date), "levels": out,
-            "available_dates": available,
+            "available_dates": available, "stored_dates": stored_dates,
+            "missing_dates": missing_dates,
             "footprint_days_stored": stored_days,
             "footprint_days_target": 60,
             "footprint_history_note": (
@@ -228,7 +256,8 @@ def footprint(symbol, date=None):
                 f"symbol (target 60). " + (
                     "60-day history available." if stored_days >= 60 else
                     "Run: python manage.py backfill_footprint --days 75 "
-                    "(local) to collect 60+ days.")),
+                    "--refresh-cache (local) to collect 60+ days. "
+                    f"Missing {len(missing_dates)} of last 60 price days.")),
             "poc": poc, "buy_total": buy_total, "sell_total": sell_total,
             "delta": buy_total - sell_total, "trades": len(rows),
             "note": "Tick-rule approximation: aggressive side estimated "
@@ -350,8 +379,9 @@ def sr_zones(bars):
                 break
         return out
 
-    zones = (pick([c for c in clusters
+    strong = [c for c in clusters if c["touches"] >= 2]
+    zones = (pick([c for c in strong
                    if c["price"] < last["close"] - tol * 0.4], "Support")
-             + pick([c for c in clusters
+             + pick([c for c in strong
                      if c["price"] > last["close"] + tol * 0.4], "Resistance"))
     return sorted(zones, key=lambda z: -z["price"])
