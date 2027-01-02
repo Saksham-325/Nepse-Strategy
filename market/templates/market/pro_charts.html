@@ -18,8 +18,8 @@
 .tv-tool:hover .tv-fly,.tv-tool.open .tv-fly{display:block}
 .tv-fly button{display:flex;justify-content:space-between;width:100%;background:none;border:0;color:#d1d4dc;text-align:left;padding:8px 10px;border-radius:6px;cursor:pointer;font-size:13px}
 .tv-fly button:hover{background:#2a2e39}.tv-fly button.on{background:#2962ff;color:#fff}
-.tv-chartbox{position:relative;background:#131722;border:1px solid #2a2e39;border-radius:8px;overflow:hidden}
-#tvChart{height:560px;cursor:default;position:relative}
+.tv-chartbox{position:relative;background:#131722;border:1px solid #2a2e39;border-radius:8px;overflow:hidden;padding-bottom:38px;margin-bottom:16px;box-sizing:border-box}
+#tvChart{height:560px;cursor:default;position:relative;box-sizing:border-box}
 #tvOverlay{position:absolute;left:0;top:0;z-index:5;pointer-events:none}
 .tv-legend{position:absolute;top:8px;left:10px;z-index:6;font-size:12px;color:#d1d4dc;background:rgba(19,23,34,.8);padding:5px 8px;border-radius:6px;pointer-events:none;line-height:1.55}
 .tv-legend b{color:#fff}.up{color:#26a69a}.dn{color:#ef5350}
@@ -40,7 +40,7 @@
 tr.poc td{background:#facc15!important;color:#111827!important;font-weight:800}
 .poc-badge{background:#111827;color:#facc15;border-radius:4px;padding:1px 5px;font-size:10px;margin-left:5px}
 .tv-fp-wrap{max-height:430px;overflow:auto;border:1px solid #2a2e39;border-radius:8px}
-.tv-note{color:#787b86;font-size:12px;margin-top:8px;line-height:1.5}
+.tv-note{color:#787b86;font-size:12px;margin-top:16px;line-height:1.5;clear:both}
 .tv-chip{display:inline-block;background:#2a2e39;border:1px solid #363c4e;border-radius:999px;padding:3px 8px;font-size:11px;margin:2px}
 .tv-chip button{background:none;border:0;color:#ef5350;cursor:pointer;font-weight:800}
 .tv-watch{margin-top:12px}.tv-watch button{display:block;width:100%;text-align:left;background:none;border:0;border-bottom:1px solid #2a2e39;color:#d1d4dc;padding:7px 4px;cursor:pointer;font-size:12px}
@@ -189,12 +189,12 @@ function vwapCalc(anchor=60){const o=Array(bars.length).fill(null);let pv=0,vv=0
   pv+=tp*v;vv+=v;o[i]=vv?pv/vv:tp;}return o;}
 const pts=vals=>vals.map((v,i)=>v==null||!isFinite(v)?null:{time:bars[i].date,value:v}).filter(Boolean);
 /* ---------- chart engine (TradingView Lightweight Charts) ---------- */
-const CHART_OPTS={layout:{background:{color:"#131722"},textColor:"#d1d4dc"},
+const CHART_OPTS={layout:{background:{color:"#131722"},textColor:"#d1d4dc",fontSize:12},
  grid:{vertLines:{color:"#1e222d"},horzLines:{color:"#1e222d"}},
  crosshair:{mode:0,vertLine:{color:"#758696",labelBackgroundColor:"#363c4e"},
   horzLine:{color:"#758696",labelBackgroundColor:"#363c4e"}},
  rightPriceScale:{borderColor:"#2a2e39"},
- timeScale:{borderColor:"#2a2e39",timeVisible:false,rightOffset:6,barSpacing:9,minBarSpacing:2},
+ timeScale:{borderColor:"#2a2e39",borderVisible:true,timeVisible:false,rightOffset:8,barSpacing:9,minBarSpacing:2,minimumHeight:36,ticksVisible:true},
  handleScroll:{mouseWheel:false,pressedMouseMove:true,horzTouchDrag:true,vertTouchDrag:true},
  handleScale:{axisPressedMouseMove:true,mouseWheel:false,pinch:true}};
 function makeChart(){
@@ -214,7 +214,7 @@ function makeChart(){
  chart.subscribeClick(p=>{
   if(p&&p.time){const b=bars.find(x=>x.date===p.time);if(b)loadFootprint(b);}});
  new ResizeObserver(()=>{const w=$("tvChart").clientWidth;
-  chart.applyOptions({width:w});
+  chart.applyOptions({width:w,height:560});
   Object.values(paneCharts).forEach(p=>p.chart.applyOptions({width:w}));
   sizeOverlay();drawOverlay();}).observe($("tvChartBox"));
 }
@@ -449,7 +449,7 @@ function srZones(){
    +(Math.abs(c.price-pocPrice)<=tol?1.5:0)
    +Math.max(0,1-(bars.length-1-c.lastIndex)/250)
    -Math.min(3,dist*18);
-  c.half=Math.max(atr*0.32,last.close*0.0035);});
+  c.half=Math.max(atr*0.18,last.close*0.002);});
  const pick=(arr)=>arr.sort((a,b)=>b.score-a.score)
   .filter((c,i,a)=>a.findIndex(x=>Math.abs(x.price-c.price)<=tol*1.6)===i).slice(0,2);
  const sup=pick(clusters.filter(c=>c.price<last.close-tol*0.4))
@@ -461,14 +461,26 @@ function srZones(){
 function drawSrZones(ctx,W,H){
  srZones().forEach(z=>{
   const y1=yOfPrice(z.price+z.half),y2=yOfPrice(z.price-z.half),ym=yOfPrice(z.price);
-  if(y1==null||y2==null)return;
+  if(y1==null||y2==null||ym==null)return;
   const col=z.kind==="Support"?"38,166,154":"239,83,80";
-  ctx.save();ctx.fillStyle="rgba("+col+",0.16)";
-  ctx.fillRect(0,Math.min(y1,y2),W,Math.abs(y2-y1));
-  ctx.strokeStyle="rgba("+col+",0.85)";ctx.setLineDash([6,4]);
-  ctx.beginPath();ctx.moveTo(0,ym);ctx.lineTo(W,ym);ctx.stroke();ctx.restore();
-  label(ctx,z.kind+" "+fmt(z.price)+" · "+z.touches+" touches",
-   Math.max(8,W-300),ym-4,z.kind==="Support"?"#26a69a":"#ef5350");});
+  const top=Math.min(y1,y2),bot=Math.max(y1,y2);
+  ctx.save();
+  /* Very light fill only, so candles stay clearly visible above the zone */
+  ctx.fillStyle="rgba("+col+",0.08)";
+  ctx.fillRect(0,top,W,Math.max(2,bot-top));
+  ctx.strokeStyle="rgba("+col+",0.55)";ctx.lineWidth=1;ctx.setLineDash([5,4]);
+  ctx.beginPath();ctx.moveTo(0,top);ctx.lineTo(W,top);
+  ctx.moveTo(0,bot);ctx.lineTo(W,bot);ctx.stroke();
+  ctx.strokeStyle="rgba("+col+",0.75)";ctx.setLineDash([7,5]);
+  ctx.beginPath();ctx.moveTo(0,ym);ctx.lineTo(W,ym);ctx.stroke();
+  /* Small label at right, before the price axis */
+  const txt=z.kind+" "+fmt(z.price)+" · "+z.touches+" touches";
+  ctx.setLineDash([]);ctx.font="10px system-ui";
+  const tw=ctx.measureText(txt).width+8,lx=Math.max(8,W-78-tw),ly=ym-14;
+  ctx.fillStyle="rgba(19,23,34,.72)";ctx.fillRect(lx,ly,tw,14);
+  ctx.fillStyle=z.kind==="Support"?"#26a69a":"#ef5350";
+  ctx.fillText(txt,lx+4,ly+10);
+  ctx.restore();});
 }
 function drawAiTrendline(ctx,W,H){
  /* User-applied only (Indicators > AI Trendline), never default.
