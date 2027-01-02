@@ -1,7 +1,8 @@
 from django.test import SimpleTestCase
 
-from .banking_rs import (evaluate_candidate, is_commercial_bank,
-                         resistance_warning, update_paper_positions)
+from .banking_rs import (dedupe_history, evaluate_candidate,
+                         is_commercial_bank, resistance_warning,
+                         summarize_history, update_paper_positions)
 
 
 def _bars(n=80, start=100.0, step=0.6):
@@ -74,3 +75,35 @@ class BankingRSTests(SimpleTestCase):
         self.assertTrue(w["available"])
         self.assertTrue(w["warning"])
         self.assertTrue(w["rs_weakening"])
+
+    def test_resistance_mixed_series_hidden(self):
+        # Alex's bug: banking ~673 mixed with another series ~5551.
+        closes = [650 + i for i in range(59)] + [673.84]
+        closes[10] = 5551.46
+        w = resistance_warning(closes, 5.0, 4.0)
+        self.assertFalse(w["available"])
+        self.assertNotIn("distance_to_high_pct", w)
+
+    def test_history_summary_and_dedupe(self):
+        rows = [
+            {"symbol": "NABIL", "variant_hold": 5,
+             "signal_date": "2026-11-02", "status": "closed",
+             "exit_date": "2026-11-09", "exit_reason": "target",
+             "return_pct": 6.0},
+            {"symbol": "NABIL", "variant_hold": 5,
+             "signal_date": "2026-11-04", "status": "closed",
+             "exit_date": "2026-11-11", "exit_reason": "target",
+             "return_pct": 6.0},  # overlaps previous: skipped
+            {"symbol": "HBL", "variant_hold": 5,
+             "signal_date": "2026-11-03", "status": "closed",
+             "exit_date": "2026-11-10", "exit_reason": "stop",
+             "return_pct": -4.5},
+        ]
+        kept = dedupe_history(rows)
+        self.assertEqual(len(kept), 2)
+        summary = summarize_history(kept)
+        hold5 = summary[0]
+        self.assertEqual(hold5["closed"], 2)
+        self.assertEqual(hold5["wins"], 1)
+        self.assertEqual(hold5["win_pct"], 50.0)
+        self.assertEqual(hold5["avg_pct"], 0.75)

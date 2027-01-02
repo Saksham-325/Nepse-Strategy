@@ -13,7 +13,7 @@
   <h2>Banking Resistance Check</h2>
   {% if data.banking_warning.available %}
   <p>Banking index {{ data.banking_warning.index_close }} ·
-     60-session high {{ data.banking_warning.high_60 }} ·
+     {{ data.banking_warning.sessions }}-session high {{ data.banking_warning.high_60 }} ·
      distance to high {{ data.banking_warning.distance_to_high_pct }}%</p>
   {% endif %}
   <p>{% if data.banking_warning.warning %}<strong>Warning:</strong> {% endif %}
@@ -78,6 +78,55 @@
     </tbody>
   </table>
   {% endif %}
+</div>
+
+<div class="card">
+  <h2>Previous BUY / SELL Signals (Verify Yourself)</h2>
+  <p>Evaluated {{ data.history.evaluated_sessions }} previous sessions
+     ({{ data.history.from_date|default:"—" }} to
+     {{ data.history.to_date|default:"—" }}).</p>
+  <table>
+    <thead><tr><th>Hold Variant</th><th>Closed Trades</th><th>Wins</th>
+      <th>Losses</th><th>Win Rate</th><th>Average Return</th>
+      <th>Open</th><th>No Fill</th></tr></thead>
+    <tbody>
+    {% for s in data.history.summary %}
+      <tr><td>{{ s.variant_hold }} sessions</td><td>{{ s.closed }}</td>
+        <td>{{ s.wins }}</td><td>{{ s.losses }}</td>
+        <td>{{ s.win_pct|default:"—" }}%</td>
+        <td>{{ s.avg_pct|default:"—" }}%</td>
+        <td>{{ s.open }}</td><td>{{ s.no_fill }}</td></tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  {% if data.history.rows %}
+  <table>
+    <thead><tr><th>Symbol</th><th>Hold</th><th>Signal Date</th>
+      <th>Buy Date</th><th>Buy Price (POC Limit)</th><th>Stop</th>
+      <th>Target</th><th>Sell Date</th><th>Sell Price</th>
+      <th>Exit Reason</th><th>Return (after costs)</th>
+      <th>Result</th></tr></thead>
+    <tbody>
+    {% for r in data.history.rows %}
+      <tr><td><strong>{{ r.symbol }}</strong></td>
+        <td>{{ r.variant_hold }}</td><td>{{ r.signal_date }}</td>
+        <td>{{ r.buy_date|default:"—" }}</td>
+        <td>{{ r.buy_price|default:r.entry_limit }}</td>
+        <td>{{ r.stop }}</td><td>{{ r.target }}</td>
+        <td>{{ r.sell_date|default:"—" }}</td>
+        <td>{{ r.sell_price|default:"—" }}</td>
+        <td>{{ r.exit_reason|default:r.status }}</td>
+        <td>{{ r.return_pct|default:"—" }}%</td>
+        <td><strong>{{ r.result }}</strong></td></tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  {% else %}
+  <p>No previous signal in the evaluated history. That is a valid
+     result for a strict rule — it also means the strategy is not
+     yet proven on stored data.</p>
+  {% endif %}
+  <p>{{ data.history.note }}</p>
 </div>
 
 <div class="card">

@@ -23,6 +23,7 @@ RISK_PCT = 0.5
 DEMAT_SESSIONS = 3
 LIMIT_VALID_SESSIONS = 3
 HOLDS = (5, 15)
+HISTORY_MAX_SESSIONS = 250  # up to ~1 year of signal dates, if data exists
 
 BACKTEST_STATS = [
     {"variant": "Hold 5 sessions", "trades": 40, "win_pct": 62.5,
@@ -186,14 +187,70 @@ def update_paper_positions(positions, bars_by_symbol, latest_date):
     return positions, sells
 
 
+def summarize_history(rows):
+    """Closed-trade summary per hold variant from history rows."""
+    out = []
+    for hold in HOLDS:
+        closed = [r for r in rows if r["variant_hold"] == hold
+                   and r.get("status") == "closed"
+                   and r.get("return_pct") is not None]
+        wins = [r for r in closed if r["return_pct"] > 0]
+        out.append({
+            "variant_hold": hold, "closed": len(closed),
+            "wins": len(wins), "losses": len(closed) - len(wins),
+            "win_pct": round(len(wins) / len(closed) * 100, 1)
+            if closed else None,
+            "avg_pct": round(sum(r["return_pct"] for r in closed)
+                             / len(closed), 2) if closed else None,
+            "open": sum(1 for r in rows if r["variant_hold"] == hold
+                        and r.get("status") in ("open", "pending")),
+            "no_fill": sum(1 for r in rows if r["variant_hold"] == hold
+                           and r.get("exit_reason") == "limit_not_filled"),
+        })
+    return out
+
+
+def dedupe_history(rows):
+    """Non-overlapping per symbol+variant: skip a signal that starts
+    while an earlier accepted position for the same stock is still
+    running (signal date <= its exit date, or it is still open)."""
+    accepted, busy_until = [], {}
+    for r in sorted(rows, key=lambda x: (x["signal_date"], x["symbol"],
+                                         x["variant_hold"])):
+        key = (r["symbol"], r["variant_hold"])
+        until = busy_until.get(key)
+        if until and r["signal_date"] <= until:
+            continue
+        accepted.append(r)
+        busy_until[key] = r.get("exit_date") or "9999-12-31"
+    return sorted(accepted, key=lambda x: (x["signal_date"], x["symbol"],
+                                           x["variant_hold"]), reverse=True)
+
+
 def resistance_warning(index_closes, rs_now, rs_5ago):
-    """index_closes oldest first. Returns dict with warning flags."""
-    if not index_closes:
+    """index_closes oldest first, ONE index series only.
+
+    Sanity guard: a real index cannot have a 60-session high several
+    times its last close. If the stored series looks mixed/corrupt
+    (e.g. banking 673 vs high 5551), hide the numbers honestly
+    instead of showing a wrong 231% distance.
+    """
+    closes = [float(c) for c in (index_closes or []) if c]
+    if len(closes) < 20:
         return {"available": False,
-                "note": "Banking index history not stored; resistance "
-                        "check unavailable — verify on chart."}
-    last = index_closes[-1]
-    high60 = max(index_closes[-60:])
+                "note": "Banking index history not stored (or too "
+                        "short); resistance check unavailable — "
+                        "verify on chart."}
+    window = closes[-60:]
+    last = closes[-1]
+    high60 = max(window)
+    if min(window) <= 0 or high60 / min(window) > 1.6 or \
+            high60 / last > 1.5:
+        return {"available": False,
+                "note": "Banking index series in the database looks "
+                        "mixed/inconsistent, so the resistance check "
+                        "is hidden rather than showing wrong numbers. "
+                        "Verify banking resistance on the chart."}
     dist = (high60 / last - 1) * 100 if last else None
     weakening = (rs_now is not None and rs_5ago is not None
                  and rs_now < rs_5ago)
@@ -212,7 +269,7 @@ def resistance_warning(index_closes, rs_now, rs_5ago):
     else:
         note = "No banking resistance/RS-weakening warning today."
     return {"available": True, "index_close": round(last, 2),
-            "high_60": round(high60, 2),
+            "high_60": round(high60, 2), "sessions": len(window),
             "distance_to_high_pct": round(dist, 2) if dist is not None else None,
             "rs_weakening": weakening, "warning": warn, "note": note}
 
@@ -232,7 +289,7 @@ def _load_bars():
             "date": r["date"].isoformat(), "open": float(r["open"]),
             "high": float(r["high"]), "low": float(r["low"]),
             "close": float(r["close"]), "volume": int(r["volume"] or 0)})
-    return companies, {cid: b[-220:] for cid, b in bars.items()}
+    return companies, {cid: b[-520:] for cid, b in bars.items()}
 
 
 def _sector_rs(companies, bars):
@@ -286,74 +343,195 @@ def _sector_rs(companies, bars):
         return rs
 
     if len(dates) < 21:
-        return {}, None, None, dates
+        return {}, None, None, dates, {}
     now = snapshot(len(dates) - 1)
     ago = snapshot(len(dates) - 6) if len(dates) >= 26 else {}
     bank = next((s for s in sectors if is_commercial_bank(s)), None)
+    # Snapshots for history signal dates (previous sessions, up to
+    # HISTORY_MAX_SESSIONS before the latest date).
+    start = max(20, len(dates) - 1 - HISTORY_MAX_SESSIONS)
+    snapshots = {dates[pos]: snapshot(pos)
+                 for pos in range(start, len(dates) - 1)}
     return now, (now.get(bank, {}).get("rs20") if bank else None), \
-        (ago.get(bank, {}).get("rs20") if bank else None), dates
+        (ago.get(bank, {}).get("rs20") if bank else None), dates, snapshots
 
 
-def _contract_stats(bank_ids):
-    """Median qty/trades 20 sessions + median daily POC 15, per company."""
+
+def _contract_daily(bank_ids, min_date):
+    """Per company per date: qty, trades, POC from floorsheet contracts.
+
+    Bank stocks only, from min_date. Returns {cid: {date: {...}}}
+    plus the sorted list of contract dates seen.
+    """
     from collections import defaultdict
     from .models import FloorsheetContract
-    per_day = defaultdict(lambda: {"qty": 0, "trades": 0, "levels": {}})
-    rows = (FloorsheetContract.objects.filter(company_id__in=bank_ids)
-            .order_by("-date")
-            .values("company_id", "date", "quantity", "rate")[:400000])
-    seen_dates = defaultdict(set)
+    per_day = {}
+    levels = defaultdict(dict)
+    rows = (FloorsheetContract.objects
+            .filter(company_id__in=bank_ids, date__gte=min_date)
+            .order_by("date")
+            .values("company_id", "date", "quantity", "rate")
+            .iterator(chunk_size=20000))
     for r in rows:
-        key = (r["company_id"], r["date"].isoformat())
-        if len(seen_dates[r["company_id"]]) >= 20 and \
-                key[1] not in seen_dates[r["company_id"]]:
-            continue
-        seen_dates[r["company_id"]].add(key[1])
-        d = per_day[key]
-        d["qty"] += int(r["quantity"] or 0)
-        d["trades"] += 1
+        d = r["date"].isoformat()
+        key = (r["company_id"], d)
+        day = per_day.get(key)
+        if day is None:
+            day = per_day[key] = {"qty": 0, "trades": 0, "poc": None}
+        qty = int(r["quantity"] or 0)
+        day["qty"] += qty
+        day["trades"] += 1
         if r["rate"] is not None:
             rate = float(r["rate"])
-            d["levels"][rate] = d["levels"].get(rate, 0) + int(r["quantity"] or 0)
-    stats = {}
-    for cid in bank_ids:
-        days = sorted([k for k in per_day if k[0] == cid],
-                      key=lambda k: k[1])[-20:]
-        if not days:
-            stats[cid] = (None, None, None)
-            continue
-        qtys = [per_day[k]["qty"] for k in days]
-        trades = [per_day[k]["trades"] for k in days]
-        pocs = []
-        for k in days[-15:]:
-            levels = per_day[k]["levels"]
-            if levels:
-                pocs.append(max(levels, key=levels.get))
-        stats[cid] = (statistics.median(qtys), statistics.median(trades),
-                      statistics.median(pocs) if pocs else None)
-    return stats
+            lv = levels[key]
+            lv[rate] = lv.get(rate, 0) + qty
+    daily, all_dates = {}, set()
+    for (cid, d), day in per_day.items():
+        lv = levels.get((cid, d), {})
+        if lv:
+            day["poc"] = max(lv, key=lv.get)
+        daily.setdefault(cid, {})[d] = day
+        all_dates.add(d)
+    return daily, sorted(all_dates)
+
+
+def _stats_asof(daily, cid, asof):
+    """Median qty/trades (20 sessions) + median POC (15) as of a date.
+
+    Requires a full 20 contract sessions up to that date; otherwise
+    (None, None, None) so history never invents liquidity/POC.
+    """
+    days = sorted(d for d in daily.get(cid, {}) if d <= asof)[-20:]
+    if len(days) < 20:
+        return None, None, None
+    qtys = [daily[cid][d]["qty"] for d in days]
+    trades = [daily[cid][d]["trades"] for d in days]
+    pocs = [daily[cid][d]["poc"] for d in days[-15:]
+            if daily[cid][d]["poc"]]
+    return (statistics.median(qtys), statistics.median(trades),
+            statistics.median(pocs) if pocs else None)
 
 
 def _banking_index_closes():
+    """Closes of ONE banking index series only.
+
+    Old bug: slug__icontains="bank" mixed several index series
+    (banking ~673 with another series ~5551), giving a fake 231%
+    distance to high. Now rows are grouped by slug, development-bank
+    slugs are excluded, an exact banking slug is preferred, and the
+    resistance sanity guard hides anything still inconsistent.
+    """
     try:
         from .models import IndexDailyPrice
-        rows = list(IndexDailyPrice.objects.filter(slug__icontains="bank")
-                    .order_by("date").values_list("close", flat=True))
-        return [float(c) for c in rows]
+        rows = (IndexDailyPrice.objects.filter(slug__icontains="bank")
+                .order_by("slug", "date")
+                .values_list("slug", "date", "close"))
+        by_slug = {}
+        for slug, _date, close in rows:
+            by_slug.setdefault((slug or "").strip().lower(), []).append(
+                float(close))
     except Exception:
         return []
+    candidates = {s: v for s, v in by_slug.items()
+                  if "development" not in s and "dev" not in s.split("-")}
+    if not candidates:
+        return []
+    preferred = ["banking", "banking-index", "commercial-banks",
+                 "commercial-bank", "banks", "bank"]
+    for name in preferred:
+        if name in candidates:
+            return candidates[name]
+    # Fallback: the banking slug with the most rows (single series).
+    return max(candidates.values(), key=len)
+
+
+def _history(companies, bars, banks, snapshots, daily, dates, latest):
+    """Previous BUY/SELL signals: run the exact rule on past dates.
+
+    Signal dates are the previous sessions (up to ~1 year) for which
+    sector-RS snapshots and a full 20 sessions of contract data
+    exist. Each accepted (non-overlapping) signal is simulated with
+    POC-limit fill, 3-session demat lock, stop before target and
+    0.94% costs, so Alex can verify buy/sell dates and prices.
+    """
+    bars_by_symbol = {c.symbol: bars.get(c.id, []) for c in banks}
+    evaluated, rows = [], []
+    for signal_date in sorted(snapshots):
+        sec_all = snapshots[signal_date]
+        day_rows, any_stats = [], False
+        for c in banks:
+            bl = [b for b in bars.get(c.id, []) if b["date"] <= signal_date]
+            if not bl or bl[-1]["date"] != signal_date:
+                continue
+            med_qty, med_trades, poc15 = _stats_asof(daily, c.id, signal_date)
+            if med_qty is None:
+                continue
+            any_stats = True
+            sec = sec_all.get((c.sector or "").strip(), {})
+            plan = evaluate_candidate(bl, sec.get("ret20"),
+                                      sec.get("pctile"), med_qty,
+                                      med_trades, poc15)
+            if plan:
+                for hold in HOLDS:
+                    day_rows.append({
+                        "symbol": c.symbol, "variant_hold": hold,
+                        "signal_date": signal_date,
+                        "entry_limit": plan["entry_limit"],
+                        "stop": plan["stop"], "target": plan["target"],
+                        "status": "pending", "fill_date": None,
+                        "sessions_held": 0})
+        if any_stats:
+            evaluated.append(signal_date)
+            rows.extend(day_rows)
+    rows, _sells = update_paper_positions(rows, bars_by_symbol, latest)
+    for r in rows:
+        r["buy_price"] = r["entry_limit"] if r.get("fill_date") else None
+        r["buy_date"] = r.get("fill_date")
+        r["sell_price"] = r.get("exit_price")
+        r["sell_date"] = r.get("exit_date")
+        r["result"] = ("WIN" if r.get("return_pct") is not None
+                       and r["return_pct"] > 0 else
+                       "LOSS" if r.get("return_pct") is not None else
+                       "NO FILL" if r.get("exit_reason") == "limit_not_filled"
+                       else "OPEN")
+    rows = dedupe_history(rows)
+    return {
+        "rows": rows, "summary": summarize_history(rows),
+        "evaluated_sessions": len(evaluated),
+        "from_date": evaluated[0] if evaluated else None,
+        "to_date": evaluated[-1] if evaluated else None,
+        "note": ("Previous signals from the exact same rule, simulated "
+                 "with POC-limit fill, 3-session demat lock and 0.94% "
+                 "costs. Only dates with a full 20 sessions of "
+                 "floorsheet contract data are evaluated, so the "
+                 "history length depends on stored contracts "
+                 "(currently about 75 trading days locally), not a "
+                 "full year unless that data is backfilled. "
+                 "Non-overlapping per stock. Paper only — verify "
+                 "buy/sell prices on the chart."),
+    }
 
 
 def compute_payload():
     companies, bars = _load_bars()
-    sector_rs, rs_now, rs_ago, dates = _sector_rs(companies, bars)
+    sector_rs, rs_now, rs_ago, dates, snapshots = _sector_rs(companies, bars)
     latest = dates[-1] if dates else None
     banks = [c for c in companies.values() if is_commercial_bank(c.sector)]
-    stats = _contract_stats([c.id for c in banks]) if banks else {}
+    # Contracts needed: 20 sessions before the first history date.
+    hist_dates = sorted(snapshots)
+    if hist_dates:
+        pos = dates.index(hist_dates[0])
+        min_date = dates[max(0, pos - 25)]
+    else:
+        min_date = dates[-25] if len(dates) >= 25 else (dates[0] if dates else None)
+    daily, _contract_dates = ({}, [])
+    if banks and min_date:
+        daily, _contract_dates = _contract_daily([c.id for c in banks], min_date)
     candidates, checked = [], []
     for c in banks:
         bl = bars.get(c.id, [])
-        med_qty, med_trades, poc15 = stats.get(c.id, (None, None, None))
+        med_qty, med_trades, poc15 = _stats_asof(daily, c.id, latest) \
+            if latest else (None, None, None)
         sec = sector_rs.get((c.sector or "").strip(), {})
         plan = evaluate_candidate(bl, sec.get("ret20"), sec.get("pctile"),
                                   med_qty, med_trades, poc15)
@@ -367,10 +545,15 @@ def compute_payload():
                                "signal": "BUY (paper)", **plan})
     candidates.sort(key=lambda r: r["symbol"])
     warning = resistance_warning(_banking_index_closes(), rs_now, rs_ago)
+    history = _history(companies, bars, banks, snapshots, daily,
+                       dates, latest) if banks else {
+        "rows": [], "summary": summarize_history([]),
+        "evaluated_sessions": 0, "from_date": None, "to_date": None,
+        "note": "No Commercial Bank data stored."}
     return {
         "as_of": latest, "sector": "Commercial Banks",
         "candidates": candidates, "checked_banks": checked,
-        "banking_warning": warning,
+        "banking_warning": warning, "history": history,
         "sector_rs20": round(rs_now, 2) if rs_now is not None else None,
         "backtest_stats": BACKTEST_STATS, "honesty_note": HONESTY_NOTE,
         "empty_note": (None if candidates else

@@ -1,0 +1,95 @@
+{% extends "market/base.html" %}
+{% block content %}
+<style>
+.ss-wrap{max-width:1180px;margin:0 auto;padding:16px;color:#101828}
+.ss-card{border:1px solid #d9dee6;border-radius:12px;padding:16px;margin:18px 0;background:#fff;color:#101828}
+.ss-warn{background:#fff7e6;border:1px solid #e8c87a;border-radius:10px;padding:12px 14px;color:#5b4300}
+.ss-buy{color:#0a7a33;font-weight:700}
+.ss-top{border:2px solid #0a7a33;background:#f2fbf5}
+.ss-rank{display:inline-block;background:#0a7a33;color:#fff;border-radius:999px;padding:2px 10px;font-size:13px;font-weight:700}.ss-sell{color:#b42318;font-weight:700}
+.ss table{width:100%;border-collapse:collapse;font-size:14px;background:#fff;color:#101828}
+.ss th,.ss td{border-bottom:1px solid #e6eaf0;padding:7px 8px;text-align:left;vertical-align:top}
+.ss .muted{color:#475467;font-size:13px}
+.ss a.ss-link{color:#0a7a33;font-weight:700;text-decoration:underline;text-underline-offset:3px}
+.ss a.ss-link:hover{color:#065c26;text-decoration-thickness:2px}
+@media(max-width:760px){.ss table{font-size:12px}.ss th,.ss td{padding:5px 4px}}
+</style>
+<div class="ss-wrap ss">
+  <h1>Strategy Signals</h1>
+  <p class="muted">High-return swing strategies from video research, backtested in NEPSE.
+     Data as of <strong>{{ data.as_of }}</strong> · Max hold {{ data.max_hold }} sessions ·
+     Target 1.5R · Paper signals only.</p>
+  <div class="ss-warn"><strong>Paper only — not proven.</strong> {{ data.honesty_note }}</div>
+
+  <section class="ss-card ss-top">
+    <h2>Ranking by average return and win rate (hold 20, after costs)</h2>
+    <p class="muted">Click a strategy name to open its BUY / SELL signals for NEPSE stocks.</p>
+    <table><tr><th>Rank</th><th>Strategy (click for signals)</th><th>Avg / trade</th><th>Win rate</th><th>Trades</th><th>PF</th><th>Signals</th></tr>
+    {% for s in data.strategies %}
+      <tr><td><span class="ss-rank">#{{ s.rank }}</span></td>
+      <td><a class="ss-link" href="/strategy-signals/{{ s.slug }}/">{{ s.name }}</a>{% if s.rank == 2 %} — most reliable sample{% endif %}</td>
+      <td>+{{ s.backtest.avg_pct }}%</td><td>{{ s.backtest.win_pct }}%</td>
+      <td>{{ s.backtest.trades }}</td><td>{{ s.backtest.pf }}</td>
+      <td><a class="ss-link" href="/strategy-signals/{{ s.slug }}/">View signals &rarr;</a></td></tr>
+    {% endfor %}</table>
+    <p class="muted">#1 Top-Down has the highest average return but only 10 trades, all Commercial Banks.
+    #2 Footprint Combo has the highest win rate on a larger 31-trade sample, so it is the most reliable of the six. Neither is proven.</p>
+  </section>
+
+  {% for s in data.strategies %}
+  <section class="ss-card{% if s.rank <= 2 %} ss-top{% endif %}">
+    <h2><span class="ss-rank">#{{ s.rank }}</span> <a class="ss-link" href="/strategy-signals/{{ s.slug }}/">{{ s.name }}</a></h2>
+    <p class="muted">Backtest (hold 20, after costs): {{ s.backtest.trades }} trades ·
+       win {{ s.backtest.win_pct }}% · avg +{{ s.backtest.avg_pct }}% per trade ·
+       PF {{ s.backtest.pf }}. {{ s.backtest.note }}</p>
+    <p class="muted">Live paper summary: closed {{ s.summary.closed }} ·
+       win {{ s.summary.win_pct }}% · avg {{ s.summary.avg_pct }}% ·
+       PF {{ s.summary.pf }} · open {{ s.summary.open }} ·
+       pending {{ s.summary.pending }} · no-fill {{ s.summary.no_fill }}</p>
+
+    <h3 class="ss-buy">BUY candidates today</h3>
+    {% if s.candidates %}
+    <table><tr><th>Symbol</th><th>Sector</th><th>Entry limit</th><th>Stop</th>
+      <th>Target</th><th>Risk</th><th>Why</th></tr>
+    {% for c in s.candidates %}
+      <tr><td><strong>{{ c.symbol }}</strong></td><td>{{ c.sector }}</td>
+      <td>{{ c.entry_limit }}</td><td>{{ c.stop }}</td><td>{{ c.target }}</td>
+      <td>{{ c.risk_pct }}%</td><td>{{ c.why }}</td></tr>
+    {% endfor %}</table>
+    {% else %}<p>{{ s.empty_note }}</p>{% endif %}
+
+    {% if s.sell_signals %}
+    <h3 class="ss-sell">SELL signals today</h3>
+    <table><tr><th>Symbol</th><th>Reason</th><th>Sell price</th><th>Return</th></tr>
+    {% for x in s.sell_signals %}
+      <tr><td><strong>{{ x.symbol }}</strong></td><td>{{ x.exit_reason }}</td>
+      <td>{{ x.sell_price }}</td><td>{{ x.return_pct }}%</td></tr>
+    {% endfor %}</table>
+    {% endif %}
+
+    {% if s.open_positions %}
+    <h3>Open positions</h3>
+    <table><tr><th>Symbol</th><th>Sector</th><th>Status</th><th>Buy date</th>
+      <th>Buy price</th><th>Stop</th><th>Target</th><th>Held</th></tr>
+    {% for p in s.open_positions %}
+      <tr><td><strong>{{ p.symbol }}</strong></td><td>{{ p.sector }}</td>
+      <td>{{ p.status }}</td><td>{{ p.buy_date }}</td><td>{{ p.buy_price }}</td>
+      <td>{{ p.stop }}</td><td>{{ p.target }}</td>
+      <td>{{ p.sessions_held }}/{{ data.max_hold }}</td></tr>
+    {% endfor %}</table>
+    {% endif %}
+
+    <h3>Previous BUY / SELL signals</h3>
+    {% if s.closed %}
+    <table><tr><th>Symbol</th><th>Buy date</th><th>Buy price</th>
+      <th>Sell date</th><th>Sell price</th><th>Reason</th><th>Return</th><th>Result</th></tr>
+    {% for r in s.closed %}
+      <tr><td><strong>{{ r.symbol }}</strong></td><td>{{ r.buy_date }}</td>
+      <td>{{ r.buy_price }}</td><td>{{ r.sell_date }}</td><td>{{ r.sell_price }}</td>
+      <td>{{ r.exit_reason }}</td><td>{{ r.return_pct }}%</td><td>{{ r.result }}</td></tr>
+    {% endfor %}</table>
+    {% else %}<p class="muted">No closed signals yet in stored history.</p>{% endif %}
+  </section>
+  {% endfor %}
+</div>
+{% endblock %}

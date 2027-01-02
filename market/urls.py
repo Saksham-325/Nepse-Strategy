@@ -1,15 +1,26 @@
 from django.urls import path
 
 from . import final_complete, views
+from . import pro_charts_views
 from .banking_rs_views import banking_rs
+from .paper_tracking_views import paper_tracking
+from .youtube_strategies_views import strategy_signal_detail, strategy_signals
 
 urlpatterns = [
+    path("strategy-signals/", strategy_signals, name="strategy_signals"),
+    path("strategy-signals/<slug:slug>/", strategy_signal_detail, name="strategy_signal_detail"),
+    path("paper-tracking/", paper_tracking, name="paper_tracking"),
     path("banking-rs/", banking_rs, name="banking_rs"),
     path("", views.dashboard, name="dashboard"),
     path("stocks/", views.home, name="home"),
     path("stock/<path:symbol>/", views.stock_detail, name="stock_detail"),
     path("api/candles/<path:symbol>/", views.candles_api, name="candles_api"),
     path("scanner/", views.scanner, name="scanner"),
+    path("charts/", pro_charts_views.pro_charts_page, name="pro_charts"),
+    path("charts/<path:symbol>/", pro_charts_views.pro_charts_page, name="pro_chart_detail"),
+    path("api/pro-chart/<path:symbol>/", pro_charts_views.pro_chart_api, name="pro_chart_api"),
+    path("api/pro-chart-symbols/", pro_charts_views.pro_chart_symbols_api, name="pro_chart_symbols_api"),
+    path("api/pro-footprint/<path:symbol>/", pro_charts_views.pro_footprint_api, name="pro_footprint_api"),
     path("charts/", views.charts_home, name="charts_home"),
     path("charts/<path:symbol>/", views.chart_detail, name="chart_detail"),
     path("market/daily-candle-footprint/", views.daily_candle_footprint,

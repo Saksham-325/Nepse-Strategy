@@ -1,0 +1,105 @@
+{% extends "market/base.html" %}
+{% block title %}Paper Tracking (20-Day) | NEPSE Intelligence Pro{% endblock %}
+{% block content %}
+<div class="hero">
+  <h1>Paper Tracking — 20-Session Flexible Hold</h1>
+  <p>Footprint Combo and Sector RS + EMA20 Pullback. Target or stop
+     hit = sell early; otherwise sell at session 20 close.
+     Paper signals only — no real money.</p>
+  <p><strong>Data as of:</strong> {{ data.as_of|default:"—" }} ·
+     <strong>Max hold:</strong> {{ data.max_hold }} trading sessions ·
+     <strong>Sector cap:</strong> max {{ data.sector_cap }} open per
+     sector per strategy</p>
+  <p><strong>Warning:</strong> {{ data.honesty_note }}</p>
+</div>
+
+{% for s in data.strategies %}
+<div class="card">
+  <h2>{{ s.name }} (Paper)</h2>
+  <p>Backtest reference (hold 20, after 0.94% costs):
+     {{ s.backtest.trades }} trades, win {{ s.backtest.win_pct }}%,
+     avg +{{ s.backtest.avg_pct }}% per trade. {{ s.backtest.note }}</p>
+  <p>Paper summary so far: closed {{ s.summary.closed }},
+     win {{ s.summary.win_pct|default:"—" }}%,
+     avg {{ s.summary.avg_pct|default:"—" }}%,
+     PF {{ s.summary.pf|default:"—" }},
+     open {{ s.summary.open }}, pending {{ s.summary.pending }},
+     no-fill {{ s.summary.no_fill }}</p>
+
+  <h3>BUY Candidates Today (Paper)</h3>
+  {% if s.candidates %}
+  <table>
+    <thead><tr><th>Symbol</th><th>Sector</th><th>Close</th>
+      <th>Entry Limit (POC)</th><th>Stop</th><th>Target (1.5R)</th>
+      <th>Risk %</th><th>Status</th></tr></thead>
+    <tbody>
+    {% for c in s.candidates %}
+      <tr><td><strong>{{ c.symbol }}</strong></td><td>{{ c.sector }}</td>
+        <td>{{ c.close }}</td><td>{{ c.entry_limit }}</td>
+        <td>{{ c.stop }}</td><td>{{ c.target }}</td>
+        <td>{{ c.risk_pct }}%</td><td>{{ c.status }}</td></tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  {% else %}
+  <p>{{ s.empty_note }}</p>
+  {% endif %}
+
+  <h3>Open Paper Positions &amp; SELL Signals</h3>
+  {% if s.sell_signals %}
+  <table>
+    <thead><tr><th>SELL Symbol</th><th>Reason</th><th>Buy</th>
+      <th>Sell</th><th>Return (after costs)</th></tr></thead>
+    <tbody>
+    {% for x in s.sell_signals %}
+      <tr><td><strong>{{ x.symbol }}</strong></td>
+        <td>{{ x.exit_reason }}</td>
+        <td>{{ x.buy_date }} @ {{ x.buy_price }}</td>
+        <td>{{ x.sell_date }} @ {{ x.sell_price }}</td>
+        <td>{{ x.return_pct }}% ({{ x.result }})</td></tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  {% endif %}
+  {% if s.open_positions %}
+  <table>
+    <thead><tr><th>Symbol</th><th>Sector</th><th>Status</th>
+      <th>Signal Date</th><th>Buy Date / Price</th>
+      <th>Sessions Held</th><th>Stop</th><th>Target</th></tr></thead>
+    <tbody>
+    {% for p in s.open_positions %}
+      <tr><td><strong>{{ p.symbol }}</strong></td><td>{{ p.sector }}</td>
+        <td>{{ p.status }}</td><td>{{ p.signal_date }}</td>
+        <td>{{ p.buy_date|default:"—" }} @ {{ p.buy_price|default:p.entry_limit }}</td>
+        <td>{{ p.sessions_held }} / 20</td>
+        <td>{{ p.stop }}</td><td>{{ p.target }}</td></tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  {% else %}
+  <p>No open paper position.</p>
+  {% endif %}
+
+  <h3>Previous Closed Signals (Paper)</h3>
+  {% if s.closed %}
+  <table>
+    <thead><tr><th>Symbol</th><th>Sector</th><th>Signal</th>
+      <th>Buy Date / Price</th><th>Sell Date / Price</th>
+      <th>Reason</th><th>Held</th><th>Return</th><th>Result</th></tr></thead>
+    <tbody>
+    {% for r in s.closed %}
+      <tr><td><strong>{{ r.symbol }}</strong></td><td>{{ r.sector }}</td>
+        <td>{{ r.signal_date }}</td>
+        <td>{{ r.buy_date }} @ {{ r.buy_price }}</td>
+        <td>{{ r.sell_date }} @ {{ r.sell_price }}</td>
+        <td>{{ r.exit_reason }}</td><td>{{ r.sessions_held }}</td>
+        <td>{{ r.return_pct }}%</td><td>{{ r.result }}</td></tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  {% else %}
+  <p>No closed paper signal yet.</p>
+  {% endif %}
+</div>
+{% endfor %}
+{% endblock %}

@@ -22,3 +22,9 @@ class Command(BaseCommand):
         if not payload["candidates"]:
             self.stdout.write("No BUY candidate today (valid result).")
         self.stdout.write(payload["banking_warning"]["note"])
+        hist = payload.get("history", {})
+        self.stdout.write(
+            f"Previous signals: evaluated {hist.get('evaluated_sessions', 0)} "
+            f"sessions ({hist.get('from_date')} to {hist.get('to_date')}), "
+            f"{len(hist.get('rows', []))} signal row(s). "
+            "See Previous BUY/SELL section on /banking-rs/.")
