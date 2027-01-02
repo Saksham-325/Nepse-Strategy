@@ -243,8 +243,8 @@ def footprint(symbol, date=None):
                      if str(d) not in stored_set]
     # Selector always shows last 60 trading days (price dates), even
     # when contracts for some/all of them are not stored yet.
-    available = _last_60_dates([str(d) for d in price_dates] +
-                               [str(d) for d in all_dates])
+    available = _last_60_dates([str(d) for d in price_dates]) or \
+        _last_60_dates([str(d) for d in all_dates])
     stored_dates = [d for d in available if d in stored_set]
     return _cache_put(_ck, {"symbol": comp.symbol, "date": str(date), "levels": out,
             "available_dates": available, "stored_dates": stored_dates,
@@ -292,9 +292,16 @@ def index_footprint(slug, date=None):
                        "sell": total - buy, "total": total,
                        "delta": buy - (total - buy), "estimated": True})
     poc = max(levels, key=lambda x: x["total"])["price"]
-    return {"symbol": name, "date": bar["date"], "levels": levels,
-            "available_dates": _last_60_dates([b["date"] for b in bars]),
-            "footprint_days_stored": min(60, len(bars)),
+    avail = _last_60_dates([b["date"] for b in bars])
+    return {"symbol": "INDEX:" + (chosen or slug or "nepse"),
+            "name": name, "date": bar["date"], "levels": levels,
+            "available_dates": avail, "stored_dates": avail,
+            "missing_dates": [],
+            "footprint_history_note": (
+                f"Estimated index footprint for last {len(avail)} trading "
+                "day(s) (target 60). Index levels are estimated inside "
+                "the candle, not real order flow."),
+            "footprint_days_stored": len(avail),
             "footprint_days_target": 60,
             "poc": poc, "estimated": True,
             "buy_total": sum(l["buy"] for l in levels),

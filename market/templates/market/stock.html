@@ -1,7 +1,8 @@
 {% extends "market/base.html" %}
 {% block title %}{{ company.symbol }} Chart | NEPSE{% endblock %}
 {% block extra_head %}
-<script src="https://unpkg.com/lightweight-charts@4.2.0/dist/lightweight-charts.standalone.production.js"></script>
+{% load static %}
+<script src="{% static 'market/lightweight-charts.standalone.production.js' %}" onerror="this.onerror=null;this.src='https://unpkg.com/lightweight-charts@4.2.0/dist/lightweight-charts.standalone.production.js'"></script>
 {% endblock %}
 {% block content %}
 <a href="{% url 'home' %}">← Back to all stocks</a>
@@ -100,6 +101,10 @@
     let currentTimeframe = "daily";
     let currentLimit = 750;
 
+    if (typeof LightweightCharts === "undefined") {
+        statusElement.textContent = "Chart library failed to load. Hard refresh (Ctrl+Shift+R).";
+        throw new Error("LightweightCharts missing");
+    }
     const chart = LightweightCharts.createChart(chartElement, {
         width: chartElement.clientWidth,
         height: 560,
@@ -224,11 +229,11 @@
     async function loadCandles() {
         statusElement.textContent = "Loading chart...";
 
-        const response = await fetch(
+        let response; try { response = await fetch(
             `/api/candles/${symbol}/?limit=${currentLimit}` +
             `&timeframe=${currentTimeframe}`
         );
-        const data = await response.json();
+        if (!response.ok) throw new Error("HTTP " + response.status); const data = await response.json();
         const candles = data.candles;
 
         candleSeries.setData(candles);
@@ -245,12 +250,12 @@
             })
         );
 
-        ema20Series.setData(data.indicators.ema20);
-        ema50Series.setData(data.indicators.ema50);
-        ema200Series.setData(data.indicators.ema200);
+        ema20Series.setData((data.indicators||{}).ema20 || []);
+        ema50Series.setData((data.indicators||{}).ema50 || []);
+        ema200Series.setData((data.indicators||{}).ema20 || []0);
 
         supertrendSeries.setData(
-            data.indicators.supertrend.map(function (point) {
+            ((data.indicators||{}).supertrend || []).map(function (point) {
                 return {
                     time: point.time,
                     value: point.value,
@@ -263,7 +268,7 @@
         drawFibonacci();
         chart.timeScale().fitContent();
         statusElement.textContent =
-            `Showing ${candles.length} ${currentTimeframe} candles for ${symbol}`;
+            `Showing ${candles.length} ${currentTimeframe} candles for ${symbol}`; } catch (e) { statusElement.textContent = "Could not load chart: " + e.message; }
     }
 
     window.addEventListener("resize", function () {

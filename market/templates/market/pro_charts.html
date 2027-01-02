@@ -301,7 +301,7 @@ function applyAllIndicators(){INDICATORS.forEach(([k])=>{
 async function loadSymbol(sym){
  symbol=sym;$("tvSub").textContent="Loading "+sym+" …";
  try{
-  const r=await fetch("/api/pro-chart/"+encodeURIComponent(sym)+"/");
+  const r=await fetch("/api/pro-chart/"+encodeURIComponent(sym).replace(/%3A/g,":")+"/");
   const d=await r.json();
   if(!r.ok||d.error)throw new Error(d.error||"Symbol not found");
   rawBars=(d.bars||[]).filter(b=>b&&b.date&&b.close!=null);
@@ -610,7 +610,7 @@ async function loadFootprint(bar){
  const box=$("tvFootprint");
  box.innerHTML="<div class='tv-note'>Loading footprint "+esc(bar.date)+" …</div>";
  try{
-  const r=await fetch("/api/pro-footprint/"+encodeURIComponent(symbol)+
+  const r=await fetch("/api/pro-footprint/"+encodeURIComponent(symbol).replace(/%3A/g,":")+
    "/?date="+encodeURIComponent(bar.date));
   const d=await r.json();
   if(d.error)throw new Error(d.error);
