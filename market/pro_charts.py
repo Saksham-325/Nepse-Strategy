@@ -172,6 +172,32 @@ def _contract_key(cid, pk):
     return int(m.group(1)) if m else -int(pk or 0)
 
 
+def _summary_payload(comp, date, s, sd):
+    """Footprint payload from synced summary (live, no raw contracts)."""
+    from .models import DailyPrice
+    price_dates = list(DailyPrice.objects.filter(company=comp)
+                       .values_list("date", flat=True)
+                       .order_by("-date")[:60])[::-1]
+    available = _last_60_dates([str(d) for d in price_dates]) or _last_60_dates(sd)
+    stored_set = set(sd)
+    missing = [d for d in available if d not in stored_set]
+    return {"symbol": comp.symbol, "date": str(date),
+            "levels": s["levels"], "available_dates": available,
+            "stored_dates": [d for d in available if d in stored_set],
+            "missing_dates": missing,
+            "footprint_days_stored": len(sd),
+            "footprint_days_target": 60,
+            "footprint_history_note": (
+                f"Footprint history stored: {len(sd)} day(s) for this "
+                "symbol (target 60, synced summary). " + (
+                    "60-day history available." if len(sd) >= 60 else
+                    f"Missing {len(missing)} of last 60 price days.")),
+            "poc": s["poc"], "buy_total": s["buy_total"],
+            "sell_total": s["sell_total"], "delta": s["delta"],
+            "trades": s["trades"],
+            "note": "Tick-rule approximation (synced daily summary)."}
+
+
 def footprint(symbol, date=None):
     """Tick-rule footprint table for a stock on one date (latest default)."""
     from .models import Company, FloorsheetContract
@@ -181,9 +207,20 @@ def footprint(symbol, date=None):
     qs = FloorsheetContract.objects.filter(company=comp)
     if date:
         qs = qs.filter(date=date)
+        if not qs.exists():
+            from .footprint_sync import summary_dates, summary_for
+            s = summary_for(comp.symbol, date)
+            if s:
+                return _summary_payload(comp, date, s, summary_dates(comp.symbol))
     else:
         latest = qs.order_by("-date").values_list("date", flat=True).first()
         if not latest:
+            from .footprint_sync import summary_dates, summary_for
+            sd = summary_dates(comp.symbol)
+            if sd:
+                s = summary_for(comp.symbol, sd[-1])
+                if s:
+                    return _summary_payload(comp, sd[-1], s, sd)
             from .models import DailyPrice
             pd = list(DailyPrice.objects.filter(company=comp)
                       .values_list("date", flat=True).order_by("-date")[:60])[::-1]
@@ -198,6 +235,12 @@ def footprint(symbol, date=None):
                     "manage.py backfill_footprint --days 75 --refresh-cache "
                     "(local) to collect 60+ days.",
                     "note": "No floorsheet contracts stored for this symbol yet."}
+        from .footprint_sync import summary_dates, summary_for
+        sd = summary_dates(comp.symbol)
+        if sd and sd[-1] > str(latest):
+            s = summary_for(comp.symbol, sd[-1])
+            if s:
+                return _summary_payload(comp, sd[-1], s, sd)
         qs = qs.filter(date=latest)
         date = latest
     _ck=(comp.symbol,str(date))
@@ -238,7 +281,9 @@ def footprint(symbol, date=None):
                            .order_by("-date")[:60])[::-1]
     except Exception:
         price_dates = []
-    stored_set = {str(d) for d in all_dates}
+    from .footprint_sync import summary_dates as _sd
+    stored_set = {str(d) for d in all_dates} | set(_sd(comp.symbol))
+    stored_days = len(stored_set)
     missing_dates = [str(d) for d in price_dates
                      if str(d) not in stored_set]
     # Selector always shows last 60 trading days (price dates), even
@@ -255,8 +300,8 @@ def footprint(symbol, date=None):
                 f"Footprint history stored: {stored_days} day(s) for this "
                 f"symbol (target 60). " + (
                     "60-day history available." if stored_days >= 60 else
-                    "Run: python manage.py backfill_footprint --days 75 "
-                    "--refresh-cache (local) to collect 60+ days. "
+                    "Sync from local: export_footprint_summary then "
+                    "import_footprint_summary on Neon. "
                     f"Missing {len(missing_dates)} of last 60 price days.")),
             "poc": poc, "buy_total": buy_total, "sell_total": sell_total,
             "delta": buy_total - sell_total, "trades": len(rows),
