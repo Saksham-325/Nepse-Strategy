@@ -168,8 +168,8 @@ def symbol_list():
 
 
 def _contract_key(cid, pk):
-    m = re.search(r"(\d+)", str(cid or ""))
-    return int(m.group(1)) if m else -int(pk or 0)
+    from .footprint_sync import _contract_key as _k
+    return _k(cid, pk)
 
 
 def _summary_payload(comp, date, s, sd):
@@ -248,27 +248,13 @@ def footprint(symbol, date=None):
     if _hit is not None:
         return _hit
     rows = list(qs.values("id", "contract_id", "quantity", "rate"))
-    rows.sort(key=lambda r: _contract_key(r["contract_id"], r["id"]))
-    levels = {}
-    prev = None
-    buy_total = sell_total = 0
-    for r in rows:
-        rate, qty = _f(r["rate"]), int(r["quantity"] or 0)
-        if rate is None or qty <= 0:
-            continue
-        side = "buy" if prev is None or rate >= prev else "sell"
-        prev = rate
-        lv = levels.setdefault(rate, {"price": rate, "buy": 0, "sell": 0})
-        lv[side] += qty
-        if side == "buy":
-            buy_total += qty
-        else:
-            sell_total += qty
-    out = sorted(levels.values(), key=lambda x: -x["price"])
-    for lv in out:
-        lv["total"] = lv["buy"] + lv["sell"]
-        lv["delta"] = lv["buy"] - lv["sell"]
-    poc = max(out, key=lambda x: x["total"])["price"] if out else None
+    # Single shared tick-rule implementation (footprint_sync):
+    # uptick buy, downtick sell, zero-tick carries previous side.
+    from .footprint_sync import summarise_rows
+    _s = summarise_rows([(r["contract_id"], r["id"], r["quantity"],
+                          r["rate"]) for r in rows])
+    out, poc = _s["levels"], _s["poc"]
+    buy_total, sell_total = _s["buy_total"], _s["sell_total"]
     all_dates = list(FloorsheetContract.objects.filter(company=comp)
                      .values_list("date", flat=True).distinct()
                      .order_by("date"))

@@ -9,7 +9,7 @@ class FootprintSyncTests(SimpleTestCase):
         s = summarise_rows([("2",2,50,101),("1",1,100,100),("3",3,30,99)])
         self.assertEqual(s["poc"], 100.0)
         self.assertEqual((s["buy_total"], s["sell_total"], s["delta"]),
-                         (150, 30, 120))
+                         (100, 80, 20))  # first trade neutral
         self.assertEqual(s["trades"], 3)
     def test_export_import_upsert_idempotent(self):
         rec = {"symbol":"NABIL","date":"2027-01-01",

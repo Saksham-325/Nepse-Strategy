@@ -18,15 +18,23 @@ TABLE = "market_footprintsummary"
 
 
 def _contract_key(cid, pk):
-    m = re.search(r"(\d+)", str(cid or ""))
-    return int(m.group(1)) if m else -int(pk or 0)
+    """Chronological contract order.
+
+    Use ALL digit groups (e.g. 2026-12-28-001234 -> (2026,12,28,1234)),
+    not just the first group: first-group-only made every same-date
+    contract tie, leaving reverse-chronological insertion order.
+    No digits: insertion was reverse-chronological, so -pk ascending
+    = newest-inserted-last first = chronological.
+    """
+    groups = re.findall(r"\d+", str(cid or ""))
+    return tuple(int(g) for g in groups) if groups else (-int(pk or 0),)
 
 
 def summarise_rows(rows):
     """rows: iterable of (contract_id, id, quantity, rate) for one
     symbol+date, any order. Tick-rule side, same as pro_charts."""
     rows = sorted(rows, key=lambda r: _contract_key(r[0], r[1]))
-    levels, prev = {}, None
+    levels, prev, last_side = {}, None, None
     buy_total = sell_total = 0
     for _cid, _pk, qty, rate in rows:
         try:
@@ -35,14 +43,28 @@ def summarise_rows(rows):
             continue
         if qty <= 0:
             continue
-        side = "buy" if prev is None or rate >= prev else "sell"
+        # Tick rule: uptick = aggressive buy, downtick = aggressive
+        # sell, ZERO tick (same price) carries the previous side.
+        # Old code used rate >= prev, so every same-price repeat trade
+        # counted as buy: at round prices (most volume) delta was
+        # always hugely positive, even on red candles. First trade
+        # has no previous price: split neutrally, do not call it buy.
+        if prev is None:
+            buy_qty, sell_qty = qty // 2, qty - qty // 2
+        elif rate > prev:
+            last_side = "buy"; buy_qty, sell_qty = qty, 0
+        elif rate < prev:
+            last_side = "sell"; buy_qty, sell_qty = 0, qty
+        elif last_side == "sell":
+            buy_qty, sell_qty = 0, qty
+        elif last_side == "buy":
+            buy_qty, sell_qty = qty, 0
+        else:  # still no price move yet: neutral
+            buy_qty, sell_qty = qty // 2, qty - qty // 2
         prev = rate
         lv = levels.setdefault(rate, {"price": rate, "buy": 0, "sell": 0})
-        lv[side] += qty
-        if side == "buy":
-            buy_total += qty
-        else:
-            sell_total += qty
+        lv["buy"] += buy_qty; lv["sell"] += sell_qty
+        buy_total += buy_qty; sell_total += sell_qty
     out = sorted(levels.values(), key=lambda x: -x["price"])
     for lv in out:
         lv["total"] = lv["buy"] + lv["sell"]
